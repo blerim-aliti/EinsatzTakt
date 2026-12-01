@@ -12,8 +12,9 @@ let absenceData = [];
 let balanceData = { workers: [] };
 let companyQrScanner = null;
 const API_BASE_URL = ['einsatztakt.de', 'www.einsatztakt.de'].includes(window.location.hostname)
-  ? 'https://app.einsatztakt.de'
+  ? 'https://einsatztakt.onrender.com'
   : window.location.origin;
+let qrLibraryLoading = null;
 
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
@@ -57,6 +58,20 @@ function escapeHtml(value) {
 
 function showError(error) {
   alert(error instanceof Error ? error.message : 'Ein unerwarteter Fehler ist aufgetreten.');
+}
+
+function loadQrLibrary() {
+  if (typeof Html5Qrcode !== 'undefined') return Promise.resolve();
+  if (!qrLibraryLoading) {
+    qrLibraryLoading = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = new URL('/vendor/html5-qrcode/html5-qrcode.min.js', API_BASE_URL).href;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Der QR-Scanner konnte nicht geladen werden.'));
+      document.head.appendChild(script);
+    });
+  }
+  return qrLibraryLoading;
 }
 
 function handleNewsletterSubmit(event) {
@@ -551,11 +566,8 @@ async function startCompanyQrScanner() {
     status.innerText = 'Der QR-Scanner benötigt HTTPS. Alternativ können Sie den Firmen-Code manuell eingeben.';
     return;
   }
-  if (typeof Html5Qrcode === 'undefined') {
-    status.innerText = 'Der lokale QR-Scanner ist nicht verfügbar. Bitte geben Sie den Firmen-Code manuell ein.';
-    return;
-  }
   try {
+    await loadQrLibrary();
     companyQrScanner = new Html5Qrcode('qr-reader');
     await companyQrScanner.start(
       { facingMode: 'environment' },
@@ -576,7 +588,9 @@ async function startCompanyQrScanner() {
     status.innerText = 'QR-Code der Firma in den Rahmen halten.';
   } catch (error) {
     companyQrScanner = null;
-    status.innerText = 'Kamera nicht verfügbar. Bitte Berechtigung erteilen oder den Firmen-Code manuell eingeben.';
+    status.innerText = error instanceof Error
+      ? `${error.message} Bitte geben Sie den Firmen-Code manuell ein.`
+      : 'Kamera nicht verfügbar. Bitte Berechtigung erteilen oder den Firmen-Code manuell eingeben.';
   }
 }
 
