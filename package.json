@@ -16,8 +16,10 @@
     "express": "^4.19.2",
     "express-rate-limit": "^8.7.5",
     "express-session": "^1.19.0",
+    "html5-qrcode": "2.3.8",
     "helmet": "^8.3.0",
     "lucide": "^1.77.0",
+    "qrcode": "1.5.4",
     "sqlite3": "^6.0.1"
   },
   "devDependencies": {

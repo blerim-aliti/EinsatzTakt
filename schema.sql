@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS workers (
     name TEXT NOT NULL,
     email TEXT NOT NULL,
     pin_hash TEXT NOT NULL,
+    department TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(company_code, email)
 );
@@ -58,4 +59,35 @@ CREATE TABLE IF NOT EXISTS sessions (
     sid TEXT PRIMARY KEY,
     sess TEXT NOT NULL,
     expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    worker_id INTEGER NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+    shift_date TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    break_mins INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    created_by_name TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS absences (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_code TEXT NOT NULL REFERENCES companies(code) ON DELETE CASCADE,
+    worker_id INTEGER NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+    absence_type TEXT NOT NULL CHECK (absence_type IN ('sick', 'vacation', 'day_off')),
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'reported')),
+    created_by_role TEXT NOT NULL CHECK (created_by_role IN ('chef', 'mitarbeiter')),
+    created_by_name TEXT NOT NULL,
+    decision_by_name TEXT,
+    decision_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CHECK (start_date <= end_date)
 );

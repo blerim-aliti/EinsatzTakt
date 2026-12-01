@@ -3,6 +3,7 @@ const express = require('express');
 const session = require('express-session');
 const rateLimit = require('express-rate-limit').rateLimit;
 const helmet = require('helmet');
+const QRCode = require('qrcode');
 const sqlite3 = require('sqlite3').verbose();
 const fs = require('fs');
 const path = require('path');
@@ -71,6 +72,7 @@ app.use(helmet({
       scriptSrc: ["'self'"],
       scriptSrcAttr: ["'none'"],
       styleSrc: ["'self'"],
+      styleSrcAttr: ["'unsafe-inline'"],
       imgSrc: ["'self'", 'data:'],
       connectSrc: ["'self'", 'https://formspree.io'],
       fontSrc: ["'self'", 'data:'],
@@ -130,6 +132,11 @@ const registrationLimiter = rateLimit({
 app.use('/vendor', express.static(path.join(__dirname, 'node_modules/lucide/dist/umd'), {
   immutable: true,
   maxAge: '1y'
+}));
+app.use('/vendor/html5-qrcode', express.static(path.join(__dirname, 'node_modules/html5-qrcode'), {
+  immutable: true,
+  maxAge: '1y',
+  index: false
 }));
 app.use(express.static(path.join(__dirname, 'public'), {
   index: 'index.html',
@@ -234,11 +241,31 @@ async function initializeDatabase() {
   if (!logColumns.some(column => column.name === 'worker_id')) {
     await run('ALTER TABLE logs ADD COLUMN worker_id INTEGER REFERENCES workers(id)');
   }
+  await run(
+    `UPDATE logs
+     SET worker_id = (
+       SELECT MIN(w.id)
+       FROM workers w
+       WHERE w.company_code = logs.company_code AND w.name = logs.worker_name
+       GROUP BY w.company_code, w.name
+       HAVING COUNT(*) = 1
+     )
+     WHERE worker_id IS NULL
+       AND (SELECT COUNT(*) FROM workers w
+            WHERE w.company_code = logs.company_code AND w.name = logs.worker_name) = 1`
+  );
+  const workerColumns = await all('PRAGMA table_info(workers)');
+  if (!workerColumns.some(column => column.name === 'department')) {
+    await run("ALTER TABLE workers ADD COLUMN department TEXT NOT NULL DEFAULT ''");
+  }
   await run('CREATE UNIQUE INDEX IF NOT EXISTS idx_companies_chef_email_lower ON companies(LOWER(chef_email))');
   await run('CREATE INDEX IF NOT EXISTS idx_workers_company ON workers(company_code)');
   await run('CREATE UNIQUE INDEX IF NOT EXISTS idx_workers_company_email_lower ON workers(company_code, LOWER(email))');
   await run('CREATE INDEX IF NOT EXISTS idx_logs_company ON logs(company_code, id DESC)');
+  await run('CREATE INDEX IF NOT EXISTS idx_logs_company_date ON logs(company_code, log_date, worker_id)');
   await run('CREATE INDEX IF NOT EXISTS idx_tickets_company ON tickets(company_code, id DESC)');
+  await run('CREATE INDEX IF NOT EXISTS idx_shifts_company_date ON shifts(company_code, shift_date, worker_id)');
+  await run('CREATE INDEX IF NOT EXISTS idx_absences_company_dates ON absences(company_code, start_date, end_date, worker_id)');
   await run('CREATE INDEX IF NOT EXISTS idx_sessions_expiration ON sessions(expires_at)');
   await run('DELETE FROM sessions WHERE expires_at <= ?', [Date.now()]);
   fs.chmodSync(dbPath, 0o600);
@@ -259,6 +286,72 @@ function requireRole(role) {
 
 function validText(value, maxLength) {
   return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= maxLength;
+}
+
+function validDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function localDateToday(date = new Date()) {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Berlin',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(date);
+}
+
+function localTimeNow(date = new Date()) {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Berlin',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).format(date);
+}
+
+function isFutureShift(date, startTime, now = new Date()) {
+  const today = localDateToday(now);
+  return date > today || (date === today && startTime > localTimeNow(now));
+}
+
+function validDateRange(startDate, endDate, maxDays = 366) {
+  if (!validDate(startDate) || !validDate(endDate) || startDate > endDate) return false;
+  const days = (Date.parse(`${endDate}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / 86400000 + 1;
+  return days <= maxDays;
+}
+
+function validTime(value) {
+  return typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
+function minutesBetween(startTime, endTime, breakMins) {
+  const [startHour, startMinute] = startTime.split(':').map(Number);
+  const [endHour, endMinute] = endTime.split(':').map(Number);
+  return endHour * 60 + endMinute - (startHour * 60 + startMinute) - breakMins;
+}
+
+function shiftDateByDays(date, days) {
+  const value = new Date(`${date}T00:00:00.000Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+function dateRangeForQuery(from, to, maxDays = 366) {
+  const today = localDateToday();
+  const start = from || `${today.slice(0, 7)}-01`;
+  const end = to || today;
+  return validDateRange(start, end, maxDays) ? { start, end } : null;
+}
+
+function getShiftDurationMinutes(shift) {
+  return minutesBetween(shift.startTime, shift.endTime, shift.breakMins);
+}
+
+function dateRangeIncludes(startDate, endDate, date) {
+  return startDate <= date && endDate >= date;
 }
 
 function randomCompanyCode() {
@@ -331,7 +424,13 @@ app.post('/api/register', registrationLimiter, async (req, res, next) => {
       role: 'chef',
       userName: chefName.trim()
     });
-    res.status(201).json({ success: true, code: company.code, name: company.name });
+    const qrCode = await QRCode.toDataURL(company.code, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 256,
+      color: { dark: '#0f172a', light: '#ffffff' }
+    });
+    res.status(201).json({ success: true, code: company.code, qrCode, name: company.name });
   } catch (error) {
     next(error);
   }
@@ -408,7 +507,7 @@ app.get('/api/company/:code', requireAuth, async (req, res, next) => {
     if (!company) return res.status(404).json({ error: 'Firma nicht gefunden.' });
     const isChef = user.role === 'chef';
     const workers = isChef
-      ? await all('SELECT id, name, email FROM workers WHERE company_code = ? ORDER BY name', [user.companyCode])
+      ? await all('SELECT id, name, email, department FROM workers WHERE company_code = ? ORDER BY name', [user.companyCode])
       : [];
     const projects = await all(
       isChef
@@ -426,9 +525,9 @@ app.get('/api/company/:code', requireAuth, async (req, res, next) => {
       : await all(
         `SELECT id, worker_name AS worker, project_name AS project, hours, pause_mins AS pauseMins,
                 log_date AS date, lat, lng
-         FROM logs WHERE company_code = ? AND (worker_id = ? OR (worker_id IS NULL AND worker_name = ?))
+         FROM logs WHERE company_code = ? AND worker_id = ?
          ORDER BY id DESC LIMIT 1000`,
-        [user.companyCode, user.userId, user.userName]
+        [user.companyCode, user.userId]
       );
     const tickets = isChef
       ? await all(
@@ -446,22 +545,402 @@ app.get('/api/company/:code', requireAuth, async (req, res, next) => {
 
 app.post('/api/company/worker', requireRole('chef'), async (req, res, next) => {
   try {
-    const { name, email, pin } = req.body;
+    const { name, email, pin, department = '' } = req.body;
     if (!validText(name, 255) || !validText(email, 255) ||
+        typeof department !== 'string' || department.length > 100 ||
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
         typeof pin !== 'string' || !/^\d{8,12}$/.test(pin)) {
       return res.status(400).json({ error: 'Name und E-Mail sind erforderlich. Die PIN muss 8 bis 12 Ziffern enthalten.' });
     }
     const pinHash = await hashSecret(pin);
     const result = await run(
-      'INSERT INTO workers (company_code, name, email, pin_hash) VALUES (?, ?, ?, ?)',
-      [req.session.user.companyCode, name.trim(), email.trim().toLowerCase(), pinHash]
+      'INSERT INTO workers (company_code, name, email, pin_hash, department) VALUES (?, ?, ?, ?, ?)',
+      [req.session.user.companyCode, name.trim(), email.trim().toLowerCase(), pinHash, department.trim()]
     );
-    res.status(201).json({ success: true, worker: { id: result.lastID, name: name.trim(), email: email.trim().toLowerCase() } });
+    res.status(201).json({
+      success: true,
+      worker: {
+        id: result.lastID,
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        department: department.trim()
+      }
+    });
   } catch (error) {
     if (error.message.includes('UNIQUE constraint failed')) {
       return res.status(409).json({ error: 'Diese Mitarbeiter-E-Mail ist bereits registriert.' });
     }
+    next(error);
+  }
+});
+
+app.get('/api/schedule', requireAuth, async (req, res, next) => {
+  try {
+    const today = localDateToday();
+    const mondayOffset = (new Date(`${today}T00:00:00.000Z`).getUTCDay() + 6) % 7;
+    const defaults = {
+      start: shiftDateByDays(today, -mondayOffset),
+      end: shiftDateByDays(today, 6 - mondayOffset)
+    };
+    const range = dateRangeForQuery(req.query.from || defaults.start, req.query.to || defaults.end, 35);
+    if (!range) return res.status(400).json({ error: 'Der gewählte Dienstplan-Zeitraum ist ungültig (maximal 35 Tage).' });
+
+    const user = req.session.user;
+    const params = [user.companyCode, range.start, range.end];
+    const workerClause = user.role === 'mitarbeiter' ? ' AND s.worker_id = ?' : '';
+    if (user.role === 'mitarbeiter') params.push(user.userId);
+    const shifts = await all(
+      `SELECT s.id, s.worker_id AS workerId, w.name AS workerName, w.department,
+              s.shift_date AS date, s.start_time AS startTime, s.end_time AS endTime,
+              s.break_mins AS breakMins, s.title, s.location
+       FROM shifts s
+       JOIN workers w ON w.id = s.worker_id AND w.company_code = s.company_code
+       WHERE s.company_code = ? AND s.shift_date BETWEEN ? AND ?${workerClause}
+       ORDER BY s.shift_date, s.start_time, w.name
+       LIMIT 2000`,
+      params
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ...range, shifts });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/schedule', requireRole('chef'), async (req, res, next) => {
+  try {
+    const { workerId, date, startTime, endTime, breakMins = 0, title = '', location = '' } = req.body;
+    const now = new Date();
+    const today = localDateToday(now);
+    if (!Number.isInteger(workerId) || !validDate(date) || date < today ||
+        date > shiftDateByDays(today, 365) || !validTime(startTime) || !validTime(endTime) ||
+        !Number.isInteger(breakMins) || breakMins < 0 ||
+        !['title', 'location'].every(field => typeof req.body[field] === 'undefined' || typeof req.body[field] === 'string') ||
+        title.length > 120 || location.length > 160) {
+      return res.status(400).json({ error: 'Bitte gültige Dienstplan-Daten eintragen.' });
+    }
+    if (!isFutureShift(date, startTime, now)) {
+      return res.status(400).json({ error: 'Vergangene oder bereits begonnene Dienste können nicht geplant werden.' });
+    }
+    const duration = minutesBetween(startTime, endTime, 0);
+    if (duration <= 0 || duration > 24 * 60 || breakMins >= duration) {
+      return res.status(400).json({ error: 'Endzeit muss nach der Startzeit liegen; die Pause muss kürzer als die Schicht sein.' });
+    }
+    const worker = await get(
+      'SELECT id FROM workers WHERE id = ? AND company_code = ?',
+      [workerId, req.session.user.companyCode]
+    );
+    if (!worker) return res.status(404).json({ error: 'Mitarbeiter nicht gefunden.' });
+    const overlap = await get(
+      `SELECT 1 FROM shifts
+       WHERE company_code = ? AND worker_id = ? AND shift_date = ?
+         AND start_time < ? AND end_time > ?`,
+      [req.session.user.companyCode, workerId, date, endTime, startTime]
+    );
+    if (overlap) return res.status(409).json({ error: 'Dieser Mitarbeiter hat zu dieser Zeit bereits einen Einsatz.' });
+    const result = await run(
+      `INSERT INTO shifts
+        (company_code, worker_id, shift_date, start_time, end_time, break_mins, title, location, created_by_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [req.session.user.companyCode, workerId, date, startTime, endTime, breakMins,
+        title.trim(), location.trim(), req.session.user.userName]
+    );
+    res.status(201).json({ success: true, id: result.lastID });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put('/api/schedule/:id', requireRole('chef'), async (req, res, next) => {
+  try {
+    const shiftId = Number(req.params.id);
+    const { workerId, date, startTime, endTime, breakMins = 0, title = '', location = '' } = req.body;
+    const now = new Date();
+    const today = localDateToday(now);
+    if (!Number.isInteger(shiftId) || shiftId < 1 || !Number.isInteger(workerId) ||
+        !validDate(date) || date < today || date > shiftDateByDays(today, 365) ||
+        !validTime(startTime) || !validTime(endTime) || !Number.isInteger(breakMins) ||
+        breakMins < 0 || typeof title !== 'string' || typeof location !== 'string' ||
+        title.length > 120 || location.length > 160) {
+      return res.status(400).json({ error: 'Bitte gültige Dienstplan-Daten eintragen.' });
+    }
+    const duration = minutesBetween(startTime, endTime, 0);
+    if (duration <= 0 || duration > 24 * 60 || breakMins >= duration) {
+      return res.status(400).json({ error: 'Endzeit muss nach der Startzeit liegen; die Pause muss kürzer als die Schicht sein.' });
+    }
+    const worker = await get(
+      'SELECT id FROM workers WHERE id = ? AND company_code = ?',
+      [workerId, req.session.user.companyCode]
+    );
+    if (!worker) return res.status(404).json({ error: 'Mitarbeiter nicht gefunden.' });
+    const existingShift = await get(
+      'SELECT shift_date AS date, start_time AS startTime FROM shifts WHERE id = ? AND company_code = ?',
+      [shiftId, req.session.user.companyCode]
+    );
+    if (!existingShift) return res.status(404).json({ error: 'Dienstplan-Eintrag nicht gefunden.' });
+    if (!isFutureShift(existingShift.date, existingShift.startTime, now)) {
+      return res.status(409).json({ error: 'Vergangene oder bereits begonnene Dienste können nicht geändert werden.' });
+    }
+    if (!isFutureShift(date, startTime, now)) {
+      return res.status(400).json({ error: 'Ein Dienst kann nicht auf einen vergangenen Zeitpunkt verschoben werden.' });
+    }
+    const conflict = await get(
+      `SELECT 1 FROM shifts
+       WHERE company_code = ? AND worker_id = ? AND shift_date = ? AND id != ?
+         AND start_time < ? AND end_time > ?`,
+      [req.session.user.companyCode, workerId, date, shiftId, endTime, startTime]
+    );
+    if (conflict) return res.status(409).json({ error: 'Dieser Mitarbeiter hat zu dieser Zeit bereits einen Einsatz.' });
+    const result = await run(
+      `UPDATE shifts
+       SET worker_id = ?, shift_date = ?, start_time = ?, end_time = ?, break_mins = ?,
+           title = ?, location = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND company_code = ?
+         AND (shift_date > ? OR (shift_date = ? AND start_time > ?))`,
+      [workerId, date, startTime, endTime, breakMins, title.trim(), location.trim(),
+        shiftId, req.session.user.companyCode, today, today, localTimeNow(now)]
+    );
+    if (!result.changes) return res.status(409).json({ error: 'Der Dienstplan-Eintrag wurde zwischenzeitlich geändert.' });
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete('/api/schedule/:id', requireRole('chef'), async (req, res, next) => {
+  try {
+    const shiftId = Number(req.params.id);
+    if (!Number.isInteger(shiftId) || shiftId < 1) return res.status(400).json({ error: 'Ungültiger Dienstplan-Eintrag.' });
+    const shift = await get(
+      'SELECT shift_date AS date, start_time AS startTime FROM shifts WHERE id = ? AND company_code = ?',
+      [shiftId, req.session.user.companyCode]
+    );
+    if (!shift) return res.status(404).json({ error: 'Dienstplan-Eintrag nicht gefunden.' });
+    const now = new Date();
+    const today = localDateToday(now);
+    if (!isFutureShift(shift.date, shift.startTime, now)) {
+      return res.status(409).json({ error: 'Vergangene oder bereits begonnene Dienste können nicht gelöscht werden.' });
+    }
+    const result = await run(
+      `DELETE FROM shifts
+       WHERE id = ? AND company_code = ?
+         AND (shift_date > ? OR (shift_date = ? AND start_time > ?))`,
+      [shiftId, req.session.user.companyCode, today, today, localTimeNow(now)]
+    );
+    if (!result.changes) return res.status(409).json({ error: 'Der Dienstplaneintrag wurde zwischenzeitlich geändert.' });
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/absences', requireAuth, async (req, res, next) => {
+  try {
+    const user = req.session.user;
+    const params = [user.companyCode];
+    let workerClause = '';
+    if (user.role === 'mitarbeiter') {
+      workerClause = ' AND a.worker_id = ?';
+      params.push(user.userId);
+    }
+    const absences = await all(
+      `SELECT a.id, a.worker_id AS workerId, w.name AS workerName,
+              a.absence_type AS type, a.start_date AS startDate, a.end_date AS endDate,
+              a.status, a.created_by_role AS createdByRole, a.created_by_name AS createdByName,
+              a.decision_by_name AS decisionByName, a.decision_at AS decisionAt, a.created_at AS createdAt
+       FROM absences a
+       JOIN workers w ON w.id = a.worker_id AND w.company_code = a.company_code
+       WHERE a.company_code = ?${workerClause}
+       ORDER BY CASE a.status WHEN 'pending' THEN 0 ELSE 1 END, a.start_date DESC, a.id DESC
+       LIMIT 500`,
+      params
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ absences });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/absences', requireRole('mitarbeiter'), async (req, res, next) => {
+  try {
+    const { type, startDate, endDate } = req.body;
+    const today = localDateToday();
+    if (!['vacation', 'day_off'].includes(type) ||
+        !validDateRange(startDate, endDate, 90) ||
+        startDate <= today || endDate > shiftDateByDays(today, 365)) {
+      return res.status(400).json({ error: 'Bitte eine gültige zukünftige Urlaubs- oder Freistellungszeit von maximal 90 Tagen auswählen.' });
+    }
+    const overlap = await get(
+      `SELECT 1 FROM absences
+       WHERE company_code = ? AND worker_id = ?
+         AND status IN ('pending', 'approved', 'reported')
+         AND start_date <= ? AND end_date >= ?`,
+      [req.session.user.companyCode, req.session.user.userId, endDate, startDate]
+    );
+    if (overlap) return res.status(409).json({ error: 'Für diesen Zeitraum besteht bereits eine offene oder genehmigte Abwesenheit.' });
+    const result = await run(
+      `INSERT INTO absences
+        (company_code, worker_id, absence_type, start_date, end_date, status, created_by_role, created_by_name)
+       VALUES (?, ?, ?, ?, ?, 'pending', 'mitarbeiter', ?)`,
+      [req.session.user.companyCode, req.session.user.userId, type, startDate, endDate, req.session.user.userName]
+    );
+    res.status(201).json({ success: true, id: result.lastID });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/absences/sickness', requireRole('chef'), async (req, res, next) => {
+  try {
+    const { workerId, startDate, endDate } = req.body;
+    const today = localDateToday();
+    if (!Number.isInteger(workerId) || !validDateRange(startDate, endDate, 90) ||
+        startDate > today || startDate < shiftDateByDays(today, -30)) {
+      return res.status(400).json({ error: 'Bitte Mitarbeiter sowie einen gültigen Krankmeldezeitraum der letzten 30 Tage auswählen.' });
+    }
+    const worker = await get(
+      'SELECT id FROM workers WHERE id = ? AND company_code = ?',
+      [workerId, req.session.user.companyCode]
+    );
+    if (!worker) return res.status(404).json({ error: 'Mitarbeiter nicht gefunden.' });
+    const overlap = await get(
+      `SELECT 1 FROM absences
+       WHERE company_code = ? AND worker_id = ?
+         AND status IN ('pending', 'approved', 'reported')
+         AND start_date <= ? AND end_date >= ?`,
+      [req.session.user.companyCode, workerId, endDate, startDate]
+    );
+    if (overlap) return res.status(409).json({ error: 'Für diesen Zeitraum besteht bereits eine offene oder genehmigte Abwesenheit.' });
+    const result = await run(
+      `INSERT INTO absences
+        (company_code, worker_id, absence_type, start_date, end_date, status, created_by_role, created_by_name)
+       VALUES (?, ?, 'sick', ?, ?, 'reported', 'chef', ?)`,
+      [req.session.user.companyCode, workerId, startDate, endDate, req.session.user.userName]
+    );
+    res.status(201).json({ success: true, id: result.lastID });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch('/api/absences/:id/decision', requireRole('chef'), async (req, res, next) => {
+  try {
+    const absenceId = Number(req.params.id);
+    const { status } = req.body;
+    if (!Number.isInteger(absenceId) || absenceId < 1 || !['approved', 'rejected'].includes(status)) {
+      return res.status(400).json({ error: 'Ungültige Entscheidung.' });
+    }
+    const result = await run(
+      `UPDATE absences
+       SET status = ?, decision_by_name = ?, decision_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND company_code = ? AND status = 'pending'
+         AND absence_type IN ('vacation', 'day_off')`,
+      [status, req.session.user.userName, absenceId, req.session.user.companyCode]
+    );
+    if (!result.changes) return res.status(404).json({ error: 'Offener Antrag nicht gefunden.' });
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/hour-balance', requireAuth, async (req, res, next) => {
+  try {
+    const range = dateRangeForQuery(req.query.from, req.query.to, 366);
+    if (!range) return res.status(400).json({ error: 'Ungültiger Stundenkonto-Zeitraum (maximal 366 Tage).' });
+    const user = req.session.user;
+    const workers = user.role === 'chef'
+      ? await all('SELECT id, name, department FROM workers WHERE company_code = ? ORDER BY name LIMIT 500', [user.companyCode])
+      : await all('SELECT id, name, department FROM workers WHERE company_code = ? AND id = ?', [user.companyCode, user.userId]);
+    if (!workers.length) return res.json({ ...range, workers: [], entries: [] });
+    const today = localDateToday();
+    const endDate = range.end > today ? today : range.end;
+    if (range.start > endDate) return res.json({ ...range, workers: workers.map(worker => ({ ...worker, scheduledMinutes: 0, workedMinutes: 0, balanceMinutes: 0 })), entries: [] });
+
+    const shifts = await all(
+      `SELECT worker_id AS workerId, shift_date AS date, start_time AS startTime,
+              end_time AS endTime, break_mins AS breakMins
+       FROM shifts WHERE company_code = ? AND shift_date BETWEEN ? AND ?`,
+      [user.companyCode, range.start, endDate]
+    );
+    const logs = await all(
+      `SELECT l.worker_id AS workerId,
+              l.log_date AS date, SUM(l.hours * 60) AS workedMinutes
+       FROM logs l
+       WHERE l.company_code = ? AND l.log_date BETWEEN ? AND ?
+       GROUP BY workerId, l.log_date`,
+      [user.companyCode, range.start, endDate]
+    );
+    const unassignedLogCount = user.role === 'chef'
+      ? (await get(
+        `SELECT COUNT(*) AS count FROM logs
+         WHERE company_code = ? AND log_date BETWEEN ? AND ? AND worker_id IS NULL`,
+        [user.companyCode, range.start, endDate]
+      )).count
+      : 0;
+    const absences = await all(
+      `SELECT worker_id AS workerId, absence_type AS type, start_date AS startDate,
+              end_date AS endDate, status
+       FROM absences
+       WHERE company_code = ? AND start_date <= ? AND end_date >= ?
+         AND status IN ('approved', 'reported')`,
+      [user.companyCode, endDate, range.start]
+    );
+
+    const shiftMap = new Map();
+    for (const shift of shifts) {
+      const key = `${shift.workerId}:${shift.date}`;
+      shiftMap.set(key, (shiftMap.get(key) || 0) + getShiftDurationMinutes(shift));
+    }
+    const logMap = new Map();
+    for (const log of logs) {
+      if (log.workerId === null) continue;
+      const key = `${log.workerId}:${log.date}`;
+      logMap.set(key, (logMap.get(key) || 0) + Math.round(log.workedMinutes));
+    }
+    const entries = [];
+    for (const worker of workers) {
+      let totalScheduled = 0;
+      let totalWorked = 0;
+      let totalCredited = 0;
+      let balance = 0;
+      for (let date = range.start; date <= endDate; date = shiftDateByDays(date, 1)) {
+        const key = `${worker.id}:${date}`;
+        const scheduledMinutes = shiftMap.get(key) || 0;
+        const workedMinutes = logMap.get(key) || 0;
+        const coveredByAbsence = absences.some(absence =>
+          absence.workerId === worker.id && dateRangeIncludes(absence.startDate, absence.endDate, date)
+        );
+        if (!scheduledMinutes && !workedMinutes) continue;
+        const creditedMinutes = coveredByAbsence
+          ? Math.max(scheduledMinutes, workedMinutes)
+          : workedMinutes;
+        const balanceMinutes = creditedMinutes - scheduledMinutes;
+        totalScheduled += scheduledMinutes;
+        totalWorked += workedMinutes;
+        totalCredited += creditedMinutes;
+        balance += balanceMinutes;
+        entries.push({
+          workerId: worker.id,
+          workerName: worker.name,
+          department: worker.department,
+          date,
+          scheduledMinutes,
+          workedMinutes,
+          creditedMinutes,
+          balanceMinutes,
+          absenceCredited: coveredByAbsence
+        });
+      }
+      worker.scheduledMinutes = totalScheduled;
+      worker.workedMinutes = totalWorked;
+      worker.creditedMinutes = totalCredited;
+      worker.balanceMinutes = balance;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ...range, workers, entries, unassignedLogCount });
+  } catch (error) {
     next(error);
   }
 });
@@ -485,7 +964,7 @@ app.post('/api/logs', requireRole('mitarbeiter'), async (req, res, next) => {
       `INSERT INTO logs (company_code, worker_id, worker_name, project_name, hours, pause_mins, log_date, lat, lng)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [user.companyCode, user.userId, user.userName, project.name, hours, pauseMins,
-        new Date().toISOString().slice(0, 10), lat ?? null, lng ?? null]
+        localDateToday(), lat ?? null, lng ?? null]
     );
     res.status(201).json({ success: true, id: result.lastID });
   } catch (error) {
