@@ -64,6 +64,15 @@ function databaseGet(db, sql, params = []) {
   });
 }
 
+function databaseRun(db, sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.run(sql, params, function (error) {
+      if (error) reject(error);
+      else resolve({ lastID: this.lastID, changes: this.changes });
+    });
+  });
+}
+
 let server;
 let service;
 let baseUrl;
@@ -100,6 +109,12 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   service = require('../server');
   await service.initializeDatabase();
   assert.equal(fs.statSync(process.env.DB_PATH).mode & 0o777, 0o600);
+  const backfilledLog = await databaseGet(
+    service.db,
+    'SELECT worker_id FROM logs WHERE worker_name = ?',
+    ['Worker Legacy']
+  );
+  assert.equal(backfilledLog.worker_id, 1);
   server = service.app.listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -163,6 +178,7 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   });
   assert.equal(registration.response.status, 201);
   assert.match(registration.payload.code, /^ET-[A-F0-9]{32}$/);
+  assert.match(registration.payload.qrCode, /^data:image\/png;base64,/);
   const newCompanyHash = await databaseGet(
     service.db,
     'SELECT chef_pass_hash FROM companies WHERE code = ?',
@@ -171,6 +187,11 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   assert.match(newCompanyHash.chef_pass_hash, /^scrypt\$/);
   const secondTenantAccess = await call('/api/company/ET-1234', { cookie: registration.cookie });
   assert.equal(secondTenantAccess.response.status, 403);
+  const secondTenantSchedule = await call('/api/schedule', { cookie: registration.cookie });
+  assert.equal(secondTenantSchedule.response.status, 200);
+  assert.deepEqual(secondTenantSchedule.payload.shifts, []);
+  const secondTenantAbsences = await call('/api/absences', { cookie: registration.cookie });
+  assert.deepEqual(secondTenantAbsences.payload.absences, []);
   const duplicateEmail = await call('/api/register', {
     method: 'POST',
     body: {
@@ -197,12 +218,205 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   assert.equal(addWorker.response.status, 201);
   assert.equal('pin' in addWorker.payload.worker, false);
 
+  const today = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Berlin',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+  const tomorrowDate = new Date(`${today}T00:00:00.000Z`);
+  tomorrowDate.setUTCDate(tomorrowDate.getUTCDate() + 1);
+  const tomorrow = tomorrowDate.toISOString().slice(0, 10);
+  const yesterdayDate = new Date(`${today}T00:00:00.000Z`);
+  yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+  const yesterday = yesterdayDate.toISOString().slice(0, 10);
+  const legacyWorker = await databaseGet(service.db, 'SELECT id FROM workers WHERE email = ?', ['worker@example.test']);
+  const legacyPinHash = await databaseGet(service.db, 'SELECT pin_hash FROM workers WHERE id = ?', [legacyWorker.id]);
+  await databaseRun(
+    service.db,
+    `INSERT INTO workers (company_code, name, email, pin_hash)
+     VALUES ('ET-1234', 'Worker Legacy', 'worker-duplicate@example.test', ?)`,
+    [legacyPinHash.pin_hash]
+  );
+  const pastShift = await databaseRun(
+    service.db,
+    `INSERT INTO shifts
+      (company_code, worker_id, shift_date, start_time, end_time, break_mins, created_by_name)
+     VALUES ('ET-1234', ?, ?, '08:00', '16:00', 30, 'Chef Legacy')`,
+    [legacyWorker.id, yesterday]
+  );
+  const cannotEditPastShift = await call(`/api/schedule/${pastShift.lastID}`, {
+    method: 'PUT',
+    cookie: chefCookie,
+    body: {
+      workerId: legacyWorker.id,
+      date: tomorrow,
+      startTime: '08:00',
+      endTime: '16:00'
+    }
+  });
+  assert.equal(cannotEditPastShift.response.status, 409);
+  const cannotDeletePastShift = await call(`/api/schedule/${pastShift.lastID}`, {
+    method: 'DELETE',
+    cookie: chefCookie,
+    body: {}
+  });
+  assert.equal(cannotDeletePastShift.response.status, 409);
+  const scheduledShift = await call('/api/schedule', {
+    method: 'POST',
+    cookie: chefCookie,
+    body: {
+      workerId: legacyWorker.id,
+      date: tomorrow,
+      startTime: '08:00',
+      endTime: '16:00',
+      breakMins: 30,
+      title: 'Baustelle',
+      location: 'Berlin'
+    }
+  });
+  assert.equal(scheduledShift.response.status, 201);
+  const updatedShift = await call(`/api/schedule/${scheduledShift.payload.id}`, {
+    method: 'PUT',
+    cookie: chefCookie,
+    body: {
+      workerId: legacyWorker.id,
+      date: tomorrow,
+      startTime: '08:00',
+      endTime: '16:00',
+      breakMins: 30,
+      title: 'Updated site',
+      location: 'Berlin'
+    }
+  });
+  assert.equal(updatedShift.response.status, 200);
+  const invalidUpdatedShift = await call(`/api/schedule/${scheduledShift.payload.id}`, {
+    method: 'PUT',
+    cookie: chefCookie,
+    body: {
+      workerId: legacyWorker.id,
+      date: tomorrow,
+      startTime: '08:00',
+      endTime: '16:00',
+      title: { unexpected: true }
+    }
+  });
+  assert.equal(invalidUpdatedShift.response.status, 400);
+  const removableShift = await call('/api/schedule', {
+    method: 'POST',
+    cookie: chefCookie,
+    body: {
+      workerId: legacyWorker.id,
+      date: tomorrow,
+      startTime: '18:00',
+      endTime: '19:00'
+    }
+  });
+  assert.equal(removableShift.response.status, 201);
+  const deletedShift = await call(`/api/schedule/${removableShift.payload.id}`, {
+    method: 'DELETE',
+    cookie: chefCookie,
+    body: {}
+  });
+  assert.equal(deletedShift.response.status, 200);
+  const invalidShiftDate = await call('/api/schedule', {
+    method: 'POST',
+    cookie: chefCookie,
+    body: {
+      workerId: legacyWorker.id,
+      date: '2026-13-40',
+      startTime: '08:00',
+      endTime: '16:00'
+    }
+  });
+  assert.equal(invalidShiftDate.response.status, 400);
+  const invalidShiftText = await call('/api/schedule', {
+    method: 'POST',
+    cookie: chefCookie,
+    body: {
+      workerId: legacyWorker.id,
+      date: tomorrow,
+      startTime: '08:00',
+      endTime: '16:00',
+      title: { unexpected: true }
+    }
+  });
+  assert.equal(invalidShiftText.response.status, 400);
+  const overlappingShift = await call('/api/schedule', {
+    method: 'POST',
+    cookie: chefCookie,
+    body: {
+      workerId: legacyWorker.id,
+      date: tomorrow,
+      startTime: '15:00',
+      endTime: '17:00'
+    }
+  });
+  assert.equal(overlappingShift.response.status, 409);
+
   const workerLogin = await call('/api/login/worker', {
     method: 'POST',
     body: { code: 'ET-1234', email: 'worker@example.test', pin: '1234' }
   });
   assert.equal(workerLogin.response.status, 200);
   const workerCookie = workerLogin.cookie;
+  const workerSchedule = await call(`/api/schedule?from=${tomorrow}&to=${tomorrow}`, { cookie: workerCookie });
+  assert.equal(workerSchedule.response.status, 200);
+  assert.equal(workerSchedule.payload.shifts.length, 1);
+  assert.equal(workerSchedule.payload.shifts[0].id, scheduledShift.payload.id);
+  const workerCannotPlan = await call('/api/schedule', {
+    method: 'POST',
+    cookie: workerCookie,
+    body: { workerId: legacyWorker.id, date: tomorrow, startTime: '08:00', endTime: '16:00' }
+  });
+  assert.equal(workerCannotPlan.response.status, 403);
+  const workerCannotEditShift = await call(`/api/schedule/${scheduledShift.payload.id}`, {
+    method: 'PUT',
+    cookie: workerCookie,
+    body: { workerId: legacyWorker.id, date: tomorrow, startTime: '08:00', endTime: '16:00' }
+  });
+  assert.equal(workerCannotEditShift.response.status, 403);
+  const absenceRequest = await call('/api/absences', {
+    method: 'POST',
+    cookie: workerCookie,
+    body: { type: 'vacation', startDate: tomorrow, endDate: tomorrow }
+  });
+  assert.equal(absenceRequest.response.status, 201);
+  const pendingAbsences = await call('/api/absences', { cookie: chefCookie });
+  const pendingAbsence = pendingAbsences.payload.absences.find(absence => absence.id === absenceRequest.payload.id);
+  assert.equal(pendingAbsence.status, 'pending');
+  const workerCannotDecideAbsence = await call(`/api/absences/${absenceRequest.payload.id}/decision`, {
+    method: 'PATCH',
+    cookie: workerCookie,
+    body: { status: 'approved' }
+  });
+  assert.equal(workerCannotDecideAbsence.response.status, 403);
+  const approvedAbsence = await call(`/api/absences/${absenceRequest.payload.id}/decision`, {
+    method: 'PATCH',
+    cookie: chefCookie,
+    body: { status: 'approved' }
+  });
+  assert.equal(approvedAbsence.response.status, 200);
+  const reportedSickness = await call('/api/absences/sickness', {
+    method: 'POST',
+    cookie: chefCookie,
+    body: { workerId: legacyWorker.id, startDate: today, endDate: today }
+  });
+  assert.equal(reportedSickness.response.status, 201);
+  assert.equal('diagnosis' in reportedSickness.payload, false);
+  await databaseRun(
+    service.db,
+    `INSERT INTO logs (company_code, worker_name, project_name, hours, log_date)
+     VALUES ('ET-1234', 'Worker Legacy', 'Baustelle A', 1, ?)`,
+    [today]
+  );
+  const workerCannotReportSickness = await call('/api/absences/sickness', {
+    method: 'POST',
+    cookie: workerCookie,
+    body: { workerId: legacyWorker.id, startDate: today, endDate: today }
+  });
+  assert.equal(workerCannotReportSickness.response.status, 403);
+
   const workerData = await call('/api/company/ET-1234', { cookie: workerCookie });
   assert.equal(workerData.response.status, 200);
   assert.equal(workerData.payload.logs.length, 1);
@@ -224,6 +438,22 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
     body: { projectId: workerData.payload.projects[0].id, hours: 7.5, pauseMins: 30, lat: 52.5, lng: 13.4 }
   });
   assert.equal(savedLog.response.status, 201);
+  await databaseRun(
+    service.db,
+    `INSERT INTO shifts
+      (company_code, worker_id, shift_date, start_time, end_time, break_mins, created_by_name)
+     VALUES ('ET-1234', ?, ?, '08:00', '16:00', 30, 'Chef Legacy')`,
+    [legacyWorker.id, today]
+  );
+  const balance = await call(`/api/hour-balance?from=${today}&to=${today}`, { cookie: workerCookie });
+  assert.equal(balance.response.status, 200);
+  assert.equal(balance.payload.workers[0].scheduledMinutes, 450);
+  assert.equal(balance.payload.workers[0].workedMinutes, 450);
+  assert.equal(balance.payload.workers[0].balanceMinutes, 0);
+  assert.equal(balance.payload.unassignedLogCount, 0);
+  const managerBalance = await call(`/api/hour-balance?from=${today}&to=${today}`, { cookie: chefCookie });
+  assert.equal(managerBalance.response.status, 200);
+  assert.equal(managerBalance.payload.unassignedLogCount, 1);
 
   const ticket = await call('/api/tickets', {
     method: 'POST',
@@ -242,8 +472,16 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
 
   const page = await fetch(`${baseUrl}/`);
   const html = await page.text();
+  const scannerScript = await fetch(`${baseUrl}/vendor/html5-qrcode/html5-qrcode.min.js`);
+  assert.equal(scannerScript.status, 200);
+  assert.match(html, /id="company-qr-code"/);
+  assert.match(html, /id="schedule-list"/);
+  assert.match(html, /id="absence-list"/);
+  assert.match(html, /id="hour-balance-list"/);
   assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
-  assert.doesNotMatch(page.headers.get('content-security-policy'), /unsafe-inline/);
+  const contentSecurityPolicy = page.headers.get('content-security-policy');
+  assert.match(contentSecurityPolicy, /style-src-attr 'unsafe-inline'/);
+  assert.doesNotMatch(contentSecurityPolicy, /script-src[^;]*unsafe-inline/);
   assert.doesNotMatch(html, /onclick=|onsubmit=|localStorage|cdn\.tailwindcss\.com|unpkg\.com|emailjs/);
   assert.match(html, /<a href="#vorteile"[^>]*>Vorteile<\/a>/);
   assert.match(html, /<section id="vorteile"/);
