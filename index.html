@@ -411,6 +411,12 @@
         <div>
           <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Firmen-Code</label>
           <input type="text" id="login-firmencode" required placeholder="ET-Firmen-Code" class="w-full p-3.5 border rounded-xl bg-slate-50 text-sm font-mono font-bold uppercase">
+          <button type="button" data-action="scan-company-qr" class="mt-2 text-xs font-bold text-red-600 hover:text-red-700 flex items-center gap-1.5"><i data-lucide="scan-line" class="w-4 h-4"></i> Firmen-QR-Code scannen</button>
+          <div id="qr-reader-panel" class="hidden mt-3 rounded-xl border border-slate-200 p-3">
+            <div id="qr-reader"></div>
+            <p id="qr-reader-status" class="mt-2 text-xs text-slate-500">Kamerazugriff benötigt eine sichere HTTPS-Verbindung.</p>
+            <button type="button" data-action="stop-company-qr" class="mt-2 text-xs font-bold text-slate-600">Scanner schließen</button>
+          </div>
         </div>
         <div>
           <label class="block text-xs font-bold text-slate-700 uppercase mb-1">E-Mail</label>
@@ -510,10 +516,12 @@
       <h2 class="text-2xl font-black text-slate-900">Firma erfolgreich angelegt!</h2>
       <div class="my-6 p-4 rounded-2xl bg-slate-900 text-white">
         <span class="text-[10px] uppercase font-bold text-slate-400 block mb-1">Ihr sicherer Firmen-Code</span>
+        <img id="company-qr-code" class="hidden w-48 h-48 mx-auto mb-4 rounded-xl bg-white p-2" alt="QR-Code mit dem Firmen-Code">
         <div class="flex items-center justify-center gap-3">
           <span id="success-company-code" class="text-3xl font-mono font-black text-emerald-400">ET-0000</span>
           <button data-action="copy-company-code" class="p-2 text-slate-400 hover:text-white bg-slate-800 rounded-xl"><i data-lucide="copy" class="w-4 h-4"></i></button>
         </div>
+        <a id="download-company-qr" class="hidden mt-3 text-xs font-bold text-emerald-300 underline" download="einsatztakt-firmen-qr.png">QR-Code herunterladen</a>
       </div>
       <button data-action="show-dashboard" class="w-full py-4 bg-emerald-600 text-white font-bold rounded-2xl">Direkt zur Chef-Zentrale</button>
     </div>
@@ -548,6 +556,9 @@
           <div class="bg-slate-950 rounded-2xl p-5 mb-4 text-center text-white border border-slate-800">
             <div id="dash-timer" class="text-4xl font-mono font-black text-red-500">00:00:00</div>
             <div id="dash-timer-status" class="text-xs text-slate-400 mt-1">Bereit zum Einstempeln</div>
+            <div class="mt-3 border-t border-slate-800 pt-3 text-xs text-slate-300">
+              Pause insgesamt: <span id="dash-pause-timer" class="font-mono font-bold text-amber-300">00:00:00</span>
+            </div>
             <div id="gps-status-indicator" class="text-[11px] text-emerald-400 font-medium mt-2 hidden flex items-center justify-center gap-1">
               <i data-lucide="map-pin" class="w-3.5 h-3.5"></i> GPS-Standort erfasst
             </div>
@@ -612,6 +623,7 @@
               <input type="email" id="add-worker-email" placeholder="E-Mail" class="p-2.5 border rounded-xl bg-slate-50 text-xs">
               <input type="password" id="add-worker-pin" inputmode="numeric" minlength="8" maxlength="12" autocomplete="new-password" placeholder="PIN (8–12 Ziffern)" class="p-2.5 border rounded-xl bg-slate-50 text-xs">
             </div>
+            <input type="text" id="add-worker-department" maxlength="80" placeholder="Abteilung (optional)" class="w-full p-2.5 border rounded-xl bg-slate-50 text-xs">
             <button data-action="add-worker" class="w-full py-2.5 bg-slate-900 text-white font-bold text-xs rounded-xl">+ Mitarbeiter hinzufügen</button>
           </div>
         </section>
@@ -623,6 +635,68 @@
           <div id="dash-tickets-list" class="space-y-2 text-xs"></div>
         </section>
       </div>
+
+      <section class="bg-white rounded-2xl p-5 shadow-lg border border-slate-100">
+        <div class="flex flex-wrap justify-between items-center gap-3 mb-4">
+          <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+            <i data-lucide="calendar-days" class="w-4 h-4 text-red-600"></i> Dienstplan
+          </h3>
+          <div class="flex items-center gap-2">
+            <button data-action="schedule-prev" class="p-2 rounded-lg bg-slate-100 text-slate-700" aria-label="Vorherige Woche"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+            <span id="schedule-range" class="text-xs font-bold text-slate-600"></span>
+            <button data-action="schedule-next" class="p-2 rounded-lg bg-slate-100 text-slate-700" aria-label="Nächste Woche"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+          </div>
+        </div>
+        <div id="schedule-list" class="space-y-2 text-xs"></div>
+        <form id="schedule-form" class="hidden mt-4 pt-4 border-t space-y-3">
+          <h4 id="schedule-form-title" class="text-xs font-bold text-slate-700">Einsatz planen</h4>
+          <input type="hidden" id="shift-edit-id">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select id="shift-worker" required class="p-2.5 border rounded-xl bg-slate-50 text-xs"></select>
+            <input type="date" id="shift-date" required class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+            <label class="text-xs text-slate-600">Beginn <input type="time" id="shift-start" required class="mt-1 w-full p-2.5 border rounded-xl bg-slate-50 text-xs"></label>
+            <label class="text-xs text-slate-600">Ende <input type="time" id="shift-end" required class="mt-1 w-full p-2.5 border rounded-xl bg-slate-50 text-xs"></label>
+            <input type="number" id="shift-break" min="0" max="1439" value="0" placeholder="Pause in Minuten" class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+            <input type="text" id="shift-title" maxlength="120" placeholder="Einsatz / Aufgabe" class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+            <input type="text" id="shift-location" maxlength="160" placeholder="Einsatzort" class="p-2.5 border rounded-xl bg-slate-50 text-xs sm:col-span-2">
+          </div>
+          <button type="submit" class="w-full py-2.5 bg-red-600 text-white font-bold text-xs rounded-xl">Dienst eintragen</button>
+          <button type="button" data-action="cancel-shift-edit" class="hidden w-full py-2.5 bg-slate-100 text-slate-700 font-bold text-xs rounded-xl">Bearbeiten abbrechen</button>
+        </form>
+      </section>
+
+      <section class="bg-white rounded-2xl p-5 shadow-lg border border-slate-100">
+        <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-1.5">
+          <i data-lucide="calendar-check" class="w-4 h-4 text-emerald-600"></i> Abwesenheiten
+        </h3>
+        <form id="absence-request-form" class="hidden grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
+          <select id="absence-type" class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+            <option value="vacation">Urlaub</option>
+            <option value="day_off">Freier Tag</option>
+          </select>
+          <input type="date" id="absence-start" required class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+          <input type="date" id="absence-end" required class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+          <button type="submit" class="sm:col-span-3 py-2.5 bg-emerald-600 text-white font-bold text-xs rounded-xl">Antrag stellen</button>
+        </form>
+        <form id="sickness-form" class="hidden mb-4 pt-4 border-t space-y-2">
+          <h4 class="text-xs font-bold text-slate-700">Telefonische Krankmeldung erfassen</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <select id="sick-worker" required class="p-2.5 border rounded-xl bg-slate-50 text-xs"></select>
+            <input type="date" id="sick-start" required class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+            <input type="date" id="sick-end" required class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+          </div>
+          <button type="submit" class="w-full py-2.5 bg-amber-500 text-white font-bold text-xs rounded-xl">Krankmeldung speichern</button>
+        </form>
+        <div id="absence-list" class="space-y-2 text-xs"></div>
+      </section>
+
+      <section class="bg-white rounded-2xl p-5 shadow-lg border border-slate-100">
+        <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-1.5">
+          <i data-lucide="badge-euro" class="w-4 h-4 text-emerald-600"></i> Stundenkonto
+        </h3>
+        <div id="hour-balance-warning" class="hidden mb-3 rounded-xl bg-amber-50 p-3 text-xs font-medium text-amber-800"></div>
+        <div id="hour-balance-list" class="space-y-2 text-xs"></div>
+      </section>
 
       <!-- ZEITPROTOKOLL MIT GPS & PAUSE -->
       <section class="bg-white rounded-2xl p-5 shadow-lg border border-slate-100 print-area">
