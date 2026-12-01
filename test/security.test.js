@@ -86,6 +86,7 @@ after(async () => {
 test('secures legacy data, tenant APIs, and role-specific actions', async () => {
   const projectRoot = path.join(__dirname, '..');
   const pagesHtml = fs.readFileSync(path.join(projectRoot, 'index.html'), 'utf8');
+  const appScript = fs.readFileSync(path.join(projectRoot, 'app.js'), 'utf8');
   assert.match(pagesHtml, /Jeder Einsatz\./);
   assert.match(pagesHtml, /<a href="#vorteile"[^>]*>Vorteile<\/a>/);
   assert.match(pagesHtml, /href="\/app\.css"/);
@@ -95,6 +96,7 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
     fs.readFileSync(path.join(projectRoot, 'app.js'), 'utf8'),
     fs.readFileSync(path.join(projectRoot, 'public', 'app.js'), 'utf8')
   );
+  assert.match(appScript, /https:\/\/app\.einsatztakt\.de/);
   assert.equal(
     fs.readFileSync(path.join(projectRoot, 'index.html'), 'utf8'),
     fs.readFileSync(path.join(projectRoot, 'public', 'index.html'), 'utf8')
@@ -129,12 +131,32 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
       headers,
       body: body === undefined ? undefined : JSON.stringify(body)
     });
-    const payload = await response.json();
+    const payload = response.status === 204 ? {} : await response.json();
     return { response, payload, cookie: response.headers.get('set-cookie')?.split(';')[0] };
   };
 
   const unauthorized = await call('/api/company/ET-1234');
   assert.equal(unauthorized.response.status, 401);
+  const preflight = await call('/api/register', {
+    method: 'OPTIONS',
+    origin: 'https://einsatztakt.de'
+  });
+  assert.equal(preflight.response.status, 204);
+  assert.equal(preflight.response.headers.get('access-control-allow-origin'), 'https://einsatztakt.de');
+  assert.equal(preflight.response.headers.get('access-control-allow-credentials'), 'true');
+  const webOriginRegistration = await call('/api/register', {
+    method: 'POST',
+    origin: 'https://einsatztakt.de',
+    body: {
+      name: 'Web Origin Company',
+      chefName: 'Web Origin Chef',
+      email: 'web-origin@example.test',
+      pass: 'another-strong-password-2026'
+    }
+  });
+  assert.equal(webOriginRegistration.response.status, 201);
+  assert.equal(webOriginRegistration.response.headers.get('access-control-allow-origin'), 'https://einsatztakt.de');
+  assert.equal(webOriginRegistration.response.headers.get('access-control-allow-credentials'), 'true');
   const csrf = await call('/api/login/chef', {
     method: 'POST',
     body: { email: 'chef@example.test', pass: 'legacy-password' },
@@ -482,6 +504,7 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   const contentSecurityPolicy = page.headers.get('content-security-policy');
   assert.match(contentSecurityPolicy, /style-src-attr 'unsafe-inline'/);
   assert.doesNotMatch(contentSecurityPolicy, /script-src[^;]*unsafe-inline/);
+  assert.match(contentSecurityPolicy, /connect-src[^;]*https:\/\/app\.einsatztakt\.de/);
   assert.doesNotMatch(html, /onclick=|onsubmit=|localStorage|cdn\.tailwindcss\.com|unpkg\.com|emailjs/);
   assert.match(html, /<a href="#vorteile"[^>]*>Vorteile<\/a>/);
   assert.match(html, /<section id="vorteile"/);

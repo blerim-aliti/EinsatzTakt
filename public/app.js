@@ -11,18 +11,29 @@ let scheduleData = { shifts: [] };
 let absenceData = [];
 let balanceData = { workers: [] };
 let companyQrScanner = null;
+const API_BASE_URL = ['einsatztakt.de', 'www.einsatztakt.de'].includes(window.location.hostname)
+  ? 'https://app.einsatztakt.de'
+  : window.location.origin;
 
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
 async function api(url, options = {}) {
-  const response = await fetch(url, {
-    ...options,
-    credentials: 'same-origin',
-    headers: {
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...options.headers
+  let response;
+  try {
+    response = await fetch(new URL(url, API_BASE_URL), {
+      ...options,
+      credentials: 'include',
+      headers: {
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...options.headers
+      }
+    });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error('Das Backend ist derzeit nicht erreichbar. Bitte versuchen Sie es später erneut.');
     }
-  });
+    throw error;
+  }
   const contentType = response.headers.get('content-type') || '';
   const result = response.status === 204 || !contentType.includes('application/json')
     ? {}

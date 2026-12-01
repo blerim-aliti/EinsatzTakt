@@ -15,6 +15,7 @@ const dbPath = process.env.DB_PATH || path.join(__dirname, 'einsatztakt.db');
 const production = process.env.NODE_ENV === 'production';
 const sessionSecret = process.env.SESSION_SECRET || (!production && crypto.randomBytes(32).toString('hex'));
 const scrypt = promisify(crypto.scrypt);
+const allowedWebOrigins = new Set(['https://einsatztakt.de', 'https://www.einsatztakt.de']);
 process.umask(0o077);
 const db = new sqlite3.Database(dbPath);
 
@@ -74,7 +75,7 @@ app.use(helmet({
       styleSrc: ["'self'"],
       styleSrcAttr: ["'unsafe-inline'"],
       imgSrc: ["'self'", 'data:'],
-      connectSrc: ["'self'", 'https://formspree.io'],
+      connectSrc: ["'self'", 'https://app.einsatztakt.de', 'https://formspree.io'],
       fontSrc: ["'self'", 'data:'],
       objectSrc: ["'none'"],
       baseUri: ["'self'"],
@@ -86,15 +87,26 @@ app.use(helmet({
 }));
 
 app.use((req, res, next) => {
-  if (req.path.startsWith('/api/') && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-    const origin = req.get('origin');
-    const expectedOrigin = `${req.protocol}://${req.get('host')}`;
-    if (origin && origin !== expectedOrigin) {
-      return res.status(403).json({ error: 'Anfragequelle nicht erlaubt.' });
-    }
-    if (!req.is('application/json')) {
-      return res.status(415).json({ error: 'JSON-Anfragen sind erforderlich.' });
-    }
+  if (!req.path.startsWith('/api/')) return next();
+
+  const origin = req.get('origin');
+  const expectedOrigin = `${req.protocol}://${req.get('host')}`;
+  if (origin && origin !== expectedOrigin && !allowedWebOrigins.has(origin)) {
+    return res.status(403).json({ error: 'Anfragequelle nicht erlaubt.' });
+  }
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
+  }
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Max-Age', '600');
+    return res.sendStatus(204);
+  }
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !req.is('application/json')) {
+    return res.status(415).json({ error: 'JSON-Anfragen sind erforderlich.' });
   }
   next();
 });
