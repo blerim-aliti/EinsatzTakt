@@ -75,7 +75,7 @@ app.use(helmet({
       styleSrc: ["'self'"],
       styleSrcAttr: ["'unsafe-inline'"],
       imgSrc: ["'self'", 'data:'],
-      connectSrc: ["'self'", 'https://app.einsatztakt.de', 'https://formspree.io'],
+      connectSrc: ["'self'", 'https://einsatztakt.onrender.com', 'https://app.einsatztakt.de', 'https://formspree.io'],
       fontSrc: ["'self'", 'data:'],
       objectSrc: ["'none'"],
       baseUri: ["'self'"],
@@ -121,7 +121,7 @@ app.use(session({
   cookie: {
     httpOnly: true,
     secure: production,
-    sameSite: 'strict',
+    sameSite: production ? 'none' : 'strict',
     maxAge: 8 * 60 * 60 * 1000
   }
 }));

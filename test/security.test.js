@@ -96,7 +96,7 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
     fs.readFileSync(path.join(projectRoot, 'app.js'), 'utf8'),
     fs.readFileSync(path.join(projectRoot, 'public', 'app.js'), 'utf8')
   );
-  assert.match(appScript, /https:\/\/app\.einsatztakt\.de/);
+  assert.match(appScript, /https:\/\/einsatztakt\.onrender\.com/);
   assert.equal(
     fs.readFileSync(path.join(projectRoot, 'index.html'), 'utf8'),
     fs.readFileSync(path.join(projectRoot, 'public', 'index.html'), 'utf8')
@@ -123,6 +123,7 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
 
   const call = async (endpoint, { method = 'GET', body, cookie, origin } = {}) => {
     const headers = {};
+    if (process.env.NODE_ENV === 'production') headers['X-Forwarded-Proto'] = 'https';
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (cookie) headers.Cookie = cookie;
     if (origin) headers.Origin = origin;
@@ -132,7 +133,12 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     const payload = response.status === 204 ? {} : await response.json();
-    return { response, payload, cookie: response.headers.get('set-cookie')?.split(';')[0] };
+    return {
+      response,
+      payload,
+      cookie: response.headers.get('set-cookie')?.split(';')[0],
+      setCookie: response.headers.get('set-cookie')
+    };
   };
 
   const unauthorized = await call('/api/company/ET-1234');
@@ -144,6 +150,7 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   assert.equal(preflight.response.status, 204);
   assert.equal(preflight.response.headers.get('access-control-allow-origin'), 'https://einsatztakt.de');
   assert.equal(preflight.response.headers.get('access-control-allow-credentials'), 'true');
+  assert.match(preflight.response.headers.get('access-control-allow-methods'), /POST/);
   const webOriginRegistration = await call('/api/register', {
     method: 'POST',
     origin: 'https://einsatztakt.de',
@@ -174,6 +181,8 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
     body: { email: 'chef@example.test', pass: 'legacy-password' }
   });
   assert.equal(chefLogin.response.status, 200);
+  assert.match(chefLogin.setCookie, process.env.NODE_ENV === 'production' ? /SameSite=None/ : /SameSite=Strict/);
+  if (process.env.NODE_ENV === 'production') assert.match(chefLogin.setCookie, /; Secure/);
   const chefCookie = chefLogin.cookie;
   const chefData = await call('/api/company/ET-1234', { cookie: chefCookie });
   assert.equal(chefData.response.status, 200);
@@ -504,7 +513,7 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   const contentSecurityPolicy = page.headers.get('content-security-policy');
   assert.match(contentSecurityPolicy, /style-src-attr 'unsafe-inline'/);
   assert.doesNotMatch(contentSecurityPolicy, /script-src[^;]*unsafe-inline/);
-  assert.match(contentSecurityPolicy, /connect-src[^;]*https:\/\/app\.einsatztakt\.de/);
+  assert.match(contentSecurityPolicy, /connect-src[^;]*https:\/\/einsatztakt\.onrender\.com/);
   assert.doesNotMatch(html, /onclick=|onsubmit=|localStorage|cdn\.tailwindcss\.com|unpkg\.com|emailjs/);
   assert.match(html, /<a href="#vorteile"[^>]*>Vorteile<\/a>/);
   assert.match(html, /<section id="vorteile"/);
