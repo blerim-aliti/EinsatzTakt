@@ -4,7 +4,7 @@ services:
     runtime: node
     region: frankfurt
     branch: security/backend-hardening
-    buildCommand: npm ci && npm run build
+    buildCommand: npm_config_build_from_source=true npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     autoDeployTrigger: commit

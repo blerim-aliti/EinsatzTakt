@@ -2,7 +2,7 @@
 
 ## Vor dem Produktivbetrieb
 
-- Node.js 20.17 oder neuer verwenden; `npm ci` ausführen und `npm run build` ausführen. `.npmrc` erzwingt den Build nativer Module aus dem Quellcode, damit `sqlite3` zur Linux-Laufzeitumgebung des Deployments passt.
+- Node.js 20.17 oder neuer verwenden. Für Render `npm_config_build_from_source=true npm ci && npm run build` als Build-Befehl verwenden, damit `sqlite3` zur Linux-Laufzeitumgebung kompiliert wird.
 - Einen mindestens 32 Zeichen langen, zufälligen `SESSION_SECRET` ausschließlich als Deployment-Secret setzen. Nicht in Git einchecken.
 - `NODE_ENV=production` setzen und die Anwendung ausschließlich hinter HTTPS bereitstellen. Die öffentliche Website und `/api` müssen unter demselben Ursprung erreichbar sein.
 - `DB_PATH` auf ein persistentes, nur für den Anwendungsbenutzer zugängliches Volume setzen. Die Anwendung begrenzt die SQLite-Dateiberechtigung auf `0600`; zusätzlich Datenträger und Backups verschlüsseln.
