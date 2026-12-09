@@ -10,7 +10,12 @@ let scheduleWeekStart = null;
 let scheduleData = { shifts: [] };
 let absenceData = [];
 let balanceData = { workers: [] };
+let vehicleData = { vehicles: [] };
+let vehicleHistory = { trips: [], assignedVehicles: [] };
+let currentVehicleTrip = null;
 let companyQrScanner = null;
+let vehicleQrScanner = null;
+let scannedVehicleToken = null;
 const API_BASE_URL = ['einsatztakt.de', 'www.einsatztakt.de'].includes(window.location.hostname)
   ? 'https://einsatztakt.onrender.com'
   : window.location.origin;
@@ -66,8 +71,16 @@ function loadQrLibrary() {
     qrLibraryLoading = new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = new URL('/vendor/html5-qrcode/html5-qrcode.min.js', API_BASE_URL).href;
-      script.onload = resolve;
-      script.onerror = () => reject(new Error('Der QR-Scanner konnte nicht geladen werden.'));
+      script.onload = () => {
+        if (typeof Html5Qrcode !== 'undefined') return resolve();
+        qrLibraryLoading = null;
+        reject(new Error('Die QR-Scanner-Bibliothek wurde geladen, konnte aber nicht gestartet werden.'));
+      };
+      script.onerror = () => {
+        script.remove();
+        qrLibraryLoading = null;
+        reject(new Error('Der QR-Scanner konnte nicht geladen werden.'));
+      };
       document.head.appendChild(script);
     });
   }
@@ -258,14 +271,21 @@ async function refreshWorkspaceData() {
   const today = localDateString();
   const monthStart = `${today.slice(0, 7)}-01`;
   const query = `from=${encodeURIComponent(scheduleWeekStart)}&to=${encodeURIComponent(weekEnd)}`;
-  const [schedule, absences, balance] = await Promise.all([
+  const [schedule, absences, balance, vehicles, fleet] = await Promise.all([
     api(`/api/schedule?${query}`),
     api('/api/absences'),
-    api(`/api/hour-balance?from=${encodeURIComponent(monthStart)}&to=${encodeURIComponent(today)}`)
+    api(`/api/hour-balance?from=${encodeURIComponent(monthStart)}&to=${encodeURIComponent(today)}`),
+    api('/api/vehicles'),
+    currentSession.role === 'chef'
+      ? api(`/api/vehicle-trips?from=${encodeURIComponent(shiftDate(today, -1))}&to=${encodeURIComponent(today)}`)
+      : Promise.resolve({ trips: [], assignedVehicles: [] })
   ]);
   scheduleData = schedule;
   absenceData = absences.absences;
   balanceData = balance;
+  vehicleData = vehicles;
+  currentVehicleTrip = vehicles.openTrip;
+  vehicleHistory = fleet;
 }
 
 function renderDashboard() {
@@ -291,6 +311,7 @@ function renderDashboard() {
     ).join('');
   }
   renderWorkspace();
+  renderVehicleFeatures();
   renderCompanyLogs(company);
   lucide.createIcons();
 }
@@ -300,6 +321,8 @@ function renderWorkspace() {
   const workerOptions = company.workers.map(worker =>
     `<option value="${Number(worker.id)}">${escapeHtml(worker.name)}${worker.department ? ` · ${escapeHtml(worker.department)}` : ''}</option>`
   ).join('');
+  const fleetWorkers = document.getElementById('fleet-assigned-worker');
+  fleetWorkers.innerHTML = workerOptions || '<option value="">Zuerst Mitarbeiter anlegen</option>';
   const shiftWorker = document.getElementById('shift-worker');
   const sickWorker = document.getElementById('sick-worker');
   shiftWorker.innerHTML = workerOptions || '<option value="">Zuerst Mitarbeiter anlegen</option>';
@@ -374,6 +397,103 @@ function renderWorkspace() {
   balanceWarning.innerText = unassignedLogCount
     ? `${unassignedLogCount} ältere Zeiteinträge konnten keiner Person eindeutig zugeordnet werden und sind nicht im Stundenkonto enthalten.`
     : '';
+}
+
+function formatVehicleTimestamp(value) {
+  if (!value) return 'Noch offen';
+  return new Intl.DateTimeFormat('de-DE', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+    timeZone: 'Europe/Berlin'
+  }).format(new Date(value));
+}
+
+function renderVehicleFeatures() {
+  const isChef = currentSession.role === 'chef';
+  if (!isChef) {
+    const vehicles = vehicleData.vehicles;
+    document.getElementById('worker-vehicle-section').classList.toggle('hidden', vehicles.length === 0);
+    const assigned = vehicles.filter(vehicle => vehicle.assignmentType === 'assigned');
+    const shared = vehicles.filter(vehicle => vehicle.assignmentType === 'shared');
+    const scanButton = document.querySelector('[data-action="scan-vehicle-qr"]');
+    scanButton.classList.toggle('hidden', shared.length === 0);
+    scanButton.innerText = currentVehicleTrip
+      ? 'Fahrzeug-QR scannen / Fahrt beenden'
+      : 'Fahrzeug-QR scannen / Fahrt starten';
+    const openTripNotice = currentVehicleTrip
+      ? `<div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">Offene Fahrt: ${escapeHtml(currentVehicleTrip.plate)} · Start ${Number(currentVehicleTrip.startOdometer)} km</div>`
+      : '';
+    document.getElementById('worker-vehicle-list').innerHTML = [
+      openTripNotice,
+      ...assigned.map(vehicle => `
+        <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+          <div class="font-bold text-emerald-900">Fest zugewiesen: ${escapeHtml(vehicle.plate)}${vehicle.make || vehicle.model ? ` · ${escapeHtml(`${vehicle.make} ${vehicle.model}`.trim())}` : ''}</div>
+          <div class="mt-1 text-emerald-800">Dieses Fahrzeug ist Ihnen zugeordnet. Eine tägliche QR-Erfassung ist nicht erforderlich.</div>
+        </div>
+      `),
+      ...shared.map(vehicle => `
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
+          <div class="font-bold text-slate-800">${escapeHtml(vehicle.plate)}${vehicle.make || vehicle.model ? ` · ${escapeHtml(`${vehicle.make} ${vehicle.model}`.trim())}` : ''}</div>
+          <div class="mt-1 text-slate-500">Gemeinschaftsfahrzeug · letzter Stand ${vehicle.lastOdometer === null ? 'noch nicht erfasst' : `${Number(vehicle.lastOdometer)} km`}</div>
+        </div>
+      `)
+    ].join('');
+    return;
+  }
+
+  document.getElementById('fleet-vehicle-list').innerHTML = vehicleData.vehicles.length
+    ? vehicleData.vehicles.map(vehicle => `
+      <form class="fleet-vehicle-editor rounded-xl border ${vehicle.active ? 'border-slate-200 bg-slate-50' : 'border-slate-200 bg-slate-100 opacity-70'} p-3 space-y-2" data-vehicle-id="${Number(vehicle.id)}">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <strong class="text-slate-800">${escapeHtml(vehicle.plate)} ${vehicle.active ? '' : '· inaktiv'}</strong>
+          <span class="text-slate-500">${vehicle.lastOdometer === null ? 'Noch kein Kilometerstand' : `${Number(vehicle.lastOdometer)} km zuletzt erfasst`}</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input name="plate" required maxlength="20" value="${escapeHtml(vehicle.plate)}" aria-label="Kennzeichen" class="p-2 border rounded-lg bg-white text-xs">
+          <input name="make" maxlength="80" value="${escapeHtml(vehicle.make)}" placeholder="Marke" aria-label="Marke" class="p-2 border rounded-lg bg-white text-xs">
+          <input name="model" maxlength="80" value="${escapeHtml(vehicle.model)}" placeholder="Modell" aria-label="Modell" class="p-2 border rounded-lg bg-white text-xs">
+          <select name="assignmentType" aria-label="Fahrzeugzuordnung" class="p-2 border rounded-lg bg-white text-xs">
+            <option value="shared" ${vehicle.assignmentType === 'shared' ? 'selected' : ''}>Gemeinschaftsfahrzeug</option>
+            <option value="assigned" ${vehicle.assignmentType === 'assigned' ? 'selected' : ''}>Fest zugewiesen</option>
+          </select>
+          <select name="assignedWorkerId" aria-label="Zugewiesener Mitarbeiter" class="p-2 border rounded-lg bg-white text-xs ${vehicle.assignmentType === 'shared' ? 'hidden' : ''}">
+            ${company.workers.map(worker => `<option value="${Number(worker.id)}" ${Number(worker.id) === Number(vehicle.assignedWorkerId) ? 'selected' : ''}>${escapeHtml(worker.name)}</option>`).join('')}
+          </select>
+          <label class="inline-flex items-center gap-2 p-2 text-xs text-slate-700"><input name="active" type="checkbox" ${vehicle.active ? 'checked' : ''}> Aktiv</label>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <button type="submit" class="px-3 py-2 bg-slate-900 text-white font-bold rounded-lg">Änderungen speichern</button>
+          ${vehicle.qrCode ? `<a href="${vehicle.qrCode}" download="fahrzeug-${encodeURIComponent(vehicle.plate)}.png" class="text-red-700 font-bold underline">Fahrzeug-QR herunterladen</a>` : ''}
+          ${vehicle.qrCode ? `<img src="${vehicle.qrCode}" alt="QR-Code ${escapeHtml(vehicle.plate)}" class="h-20 w-20 rounded-lg border border-slate-200 bg-white p-1">` : ''}
+        </div>
+      </form>
+    `).join('')
+    : '<div class="text-slate-400">Noch keine Fahrzeuge angelegt.</div>';
+
+  const from = document.getElementById('fleet-history-from');
+  const to = document.getElementById('fleet-history-to');
+  from.value ||= shiftDate(localDateString(), -1);
+  to.value ||= localDateString();
+  document.getElementById('fleet-trip-list').innerHTML = vehicleHistory.trips.length
+    ? vehicleHistory.trips.map(trip => `
+      <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
+        <div class="flex flex-wrap justify-between gap-2">
+          <strong class="text-slate-800">${escapeHtml(trip.plate)} · ${escapeHtml(trip.workerName)}</strong>
+          <span class="font-mono font-bold text-red-700">${trip.endOdometer === null ? 'Fahrt läuft' : `+${Number(trip.endOdometer) - Number(trip.startOdometer)} km`}</span>
+        </div>
+        <div class="mt-1 text-slate-600">Start: ${escapeHtml(formatVehicleTimestamp(trip.startAt))} · ${Number(trip.startOdometer)} km</div>
+        <div class="text-slate-600">Ende: ${escapeHtml(formatVehicleTimestamp(trip.endAt))}${trip.endOdometer === null ? '' : ` · ${Number(trip.endOdometer)} km`}</div>
+      </div>
+    `).join('')
+    : '<div class="text-slate-400">Für diesen Zeitraum sind keine Gemeinschaftsfahrten erfasst.</div>';
+  document.getElementById('fleet-assigned-list').innerHTML = vehicleHistory.assignedVehicles.length
+    ? vehicleHistory.assignedVehicles.map(vehicle => `
+      <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
+        <strong>${escapeHtml(vehicle.plate)}${vehicle.make || vehicle.model ? ` · ${escapeHtml(`${vehicle.make} ${vehicle.model}`.trim())}` : ''}</strong>
+        <div class="mt-1">Fest zugewiesen an ${escapeHtml(vehicle.workerName)}. Keine tägliche Fahrterfassung; dies zeigt die Zuordnung, nicht einzelne Fahrten.</div>
+      </div>
+    `).join('')
+    : '<div class="text-slate-400">Keine fest zugewiesenen Fahrzeuge.</div>';
 }
 
 function renderChefView(data) {
@@ -535,6 +655,66 @@ async function deleteShift(button) {
   }
 }
 
+async function createVehicle(event) {
+  event.preventDefault();
+  const assignmentType = document.getElementById('fleet-assignment-type').value;
+  try {
+    await api('/api/vehicles', {
+      method: 'POST',
+      body: JSON.stringify({
+        plate: document.getElementById('fleet-plate').value.trim(),
+        make: document.getElementById('fleet-make').value.trim(),
+        model: document.getElementById('fleet-model').value.trim(),
+        assignmentType,
+        assignedWorkerId: assignmentType === 'assigned'
+          ? Number(document.getElementById('fleet-assigned-worker').value)
+          : null
+      })
+    });
+    event.target.reset();
+    document.getElementById('fleet-assigned-worker').classList.add('hidden');
+    await loadDashboard();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function updateVehicle(event) {
+  event.preventDefault();
+  const form = event.target.closest('.fleet-vehicle-editor');
+  if (!form) return;
+  const values = new FormData(form);
+  const assignmentType = values.get('assignmentType');
+  try {
+    await api(`/api/vehicles/${Number(form.dataset.vehicleId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        plate: values.get('plate'),
+        make: values.get('make'),
+        model: values.get('model'),
+        assignmentType,
+        assignedWorkerId: assignmentType === 'assigned' ? Number(values.get('assignedWorkerId')) : null,
+        active: values.has('active')
+      })
+    });
+    await loadDashboard();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function refreshFleetHistory() {
+  const from = document.getElementById('fleet-history-from').value;
+  const to = document.getElementById('fleet-history-to').value;
+  try {
+    vehicleHistory = await api(`/api/vehicle-trips?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    renderVehicleFeatures();
+    lucide.createIcons();
+  } catch (error) {
+    showError(error);
+  }
+}
+
 async function changeScheduleWeek(offset) {
   scheduleWeekStart = shiftDate(scheduleWeekStart, offset * 7);
   try {
@@ -555,6 +735,90 @@ async function stopCompanyQrScanner() {
     scanner.clear();
   } catch (error) {
     document.getElementById('qr-reader-status').innerText = 'Der Scanner konnte nicht ordnungsgemäß beendet werden.';
+  }
+}
+
+async function stopVehicleQrScanner() {
+  if (!vehicleQrScanner) return;
+  const scanner = vehicleQrScanner;
+  vehicleQrScanner = null;
+  try {
+    await scanner.stop();
+    scanner.clear();
+  } catch (error) {
+    document.getElementById('vehicle-qr-status').innerText = 'Der Scanner konnte nicht ordnungsgemäß beendet werden.';
+  }
+}
+
+async function startVehicleQrScanner() {
+  const panel = document.getElementById('vehicle-trip-panel');
+  const status = document.getElementById('vehicle-qr-status');
+  panel.classList.remove('hidden');
+  document.getElementById('vehicle-trip-form').classList.add('hidden');
+  scannedVehicleToken = null;
+  if (!window.isSecureContext) {
+    status.innerText = 'Der QR-Scanner benötigt HTTPS.';
+    return;
+  }
+  try {
+    await loadQrLibrary();
+    vehicleQrScanner = new Html5Qrcode('vehicle-qr-reader');
+    let matched = false;
+    await vehicleQrScanner.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 220, height: 220 } },
+      async decodedText => {
+        if (matched) return;
+        const match = decodedText.trim().match(/^ET-VEHICLE:([a-f0-9]{48})$/i);
+        if (!match) {
+          status.innerText = 'Das ist kein gültiger EinsatzTakt-Fahrzeugcode.';
+          return;
+        }
+        matched = true;
+        scannedVehicleToken = match[1].toLowerCase();
+        await stopVehicleQrScanner();
+        status.innerText = 'Fahrzeug erkannt. Bitte den aktuellen Kilometerstand eingeben.';
+        document.getElementById('vehicle-trip-form').classList.remove('hidden');
+        document.getElementById('vehicle-odometer').focus();
+      },
+      () => {}
+    );
+    status.innerText = 'Fahrzeug-QR-Code in den Rahmen halten.';
+  } catch (error) {
+    vehicleQrScanner = null;
+    status.innerText = error instanceof Error
+      ? `${error.message} Prüfen Sie die Kameraberechtigung und geben Sie den Kilometerstand alternativ später ein.`
+      : 'Kamera nicht verfügbar. Bitte Berechtigung erteilen.';
+  }
+}
+
+async function submitVehicleTrip(event) {
+  event.preventDefault();
+  if (!scannedVehicleToken) {
+    showError(new Error('Bitte zuerst den Fahrzeug-QR-Code scannen.'));
+    return;
+  }
+  const odometer = Number(document.getElementById('vehicle-odometer').value);
+  const action = currentVehicleTrip ? 'end' : 'start';
+  const submitButton = event.target.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
+  try {
+    const result = await api('/api/vehicle-trips', {
+      method: 'POST',
+      body: JSON.stringify({ vehicleToken: scannedVehicleToken, odometer, action })
+    });
+    scannedVehicleToken = null;
+    event.target.reset();
+    event.target.classList.add('hidden');
+    document.getElementById('vehicle-trip-panel').classList.add('hidden');
+    alert(result.action === 'start'
+      ? `${result.plate}: Fahrt gestartet bei ${result.odometer} km.`
+      : `${result.plate}: Fahrt beendet bei ${result.odometer} km.`);
+    await loadDashboard();
+  } catch (error) {
+    showError(error);
+  } finally {
+    submitButton.disabled = false;
   }
 }
 
@@ -756,6 +1020,7 @@ function exportCompanyCSV() {
 
 async function logoutApp() {
   try {
+    await stopVehicleQrScanner();
     await api('/api/logout', { method: 'POST', body: '{}' });
     currentSession = null;
     company = null;
@@ -784,6 +1049,17 @@ window.addEventListener('load', async () => {
   });
   document.getElementById('absence-request-form').addEventListener('submit', requestAbsence);
   document.getElementById('sickness-form').addEventListener('submit', reportSickness);
+  document.getElementById('fleet-vehicle-form').addEventListener('submit', createVehicle);
+  document.getElementById('vehicle-trip-form').addEventListener('submit', submitVehicleTrip);
+  document.getElementById('fleet-assignment-type').addEventListener('change', event => {
+    document.getElementById('fleet-assigned-worker').classList.toggle('hidden', event.target.value !== 'assigned');
+  });
+  document.getElementById('fleet-vehicle-list').addEventListener('submit', updateVehicle);
+  document.getElementById('fleet-vehicle-list').addEventListener('change', event => {
+    if (event.target.name !== 'assignmentType') return;
+    const workerSelect = event.target.form.elements.assignedWorkerId;
+    workerSelect.classList.toggle('hidden', event.target.value !== 'assigned');
+  });
 
   document.addEventListener('click', event => {
     const target = event.target.closest('[data-modal-open], [data-modal-close], [data-action]');
@@ -816,6 +1092,9 @@ window.addEventListener('load', async () => {
       'cancel-shift-edit': cancelShiftEdit,
       'scan-company-qr': startCompanyQrScanner,
       'stop-company-qr': stopCompanyQrScanner,
+      'scan-vehicle-qr': startVehicleQrScanner,
+      'stop-vehicle-qr': stopVehicleQrScanner,
+      'refresh-fleet-history': refreshFleetHistory,
       print: () => window.print(),
       'export-csv': exportCompanyCSV
     };
