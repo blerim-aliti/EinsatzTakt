@@ -500,7 +500,11 @@ app.post('/api/login/worker', loginLimiter, async (req, res, next) => {
 app.post('/api/logout', requireAuth, async (req, res, next) => {
   try {
     await destroySession(req);
-    res.clearCookie('einsatztakt.sid', { httpOnly: true, secure: production, sameSite: 'strict' });
+    res.clearCookie('einsatztakt.sid', {
+      httpOnly: true,
+      secure: production,
+      sameSite: production ? 'none' : 'strict'
+    });
     res.json({ success: true });
   } catch (error) {
     next(error);

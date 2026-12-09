@@ -498,6 +498,8 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
 
   const logout = await call('/api/logout', { method: 'POST', cookie: workerCookie, body: {} });
   assert.equal(logout.response.status, 200);
+  assert.match(logout.setCookie, process.env.NODE_ENV === 'production' ? /SameSite=None/ : /SameSite=Strict/);
+  if (process.env.NODE_ENV === 'production') assert.match(logout.setCookie, /; Secure/);
   const afterLogout = await call('/api/session', { cookie: workerCookie });
   assert.equal(afterLogout.response.status, 401);
 

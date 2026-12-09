@@ -2,7 +2,7 @@
 
 ## Vor dem Produktivbetrieb
 
-- Node.js 20.17 oder neuer verwenden; `npm ci` ausführen und `npm run build` ausführen.
+- Node.js 20.17 oder neuer verwenden; `npm ci` ausführen und `npm run build` ausführen. `.npmrc` erzwingt den Build nativer Module aus dem Quellcode, damit `sqlite3` zur Linux-Laufzeitumgebung des Deployments passt.
 - Einen mindestens 32 Zeichen langen, zufälligen `SESSION_SECRET` ausschließlich als Deployment-Secret setzen. Nicht in Git einchecken.
 - `NODE_ENV=production` setzen und die Anwendung ausschließlich hinter HTTPS bereitstellen. Die öffentliche Website und `/api` müssen unter demselben Ursprung erreichbar sein.
 - `DB_PATH` auf ein persistentes, nur für den Anwendungsbenutzer zugängliches Volume setzen. Die Anwendung begrenzt die SQLite-Dateiberechtigung auf `0600`; zusätzlich Datenträger und Backups verschlüsseln.
@@ -13,7 +13,7 @@
 ## Datenflüsse und Betrieb
 
 - Firmen-Code ist nur ein Bezeichner, kein Ersatz für Anmeldung. Rollen- und Firmenzugriff werden auf dem Server geprüft.
-- Sitzungen liegen serverseitig in SQLite; das Cookie ist `HttpOnly`, `Secure` im Produktionsmodus und `SameSite=Strict`.
+- Sitzungen liegen serverseitig in SQLite; das Cookie ist `HttpOnly` und `Secure` im Produktionsmodus. Für die Website-Ursprünge `https://einsatztakt.de` und `https://www.einsatztakt.de` wird im Produktionsmodus `SameSite=None` verwendet; credentialed CORS ist auf diese Ursprünge begrenzt.
 - Die Kontakt- und Newsletter-Formulare senden Daten weiterhin an Formspree. Vor dem Betrieb dort Datenschutz, Auftragsverarbeitung und Aufbewahrung prüfen. Einsatz-, GPS- und Mitarbeiterdaten werden nicht an diesen Dienst gesendet.
 - Firmen-Codes werden nach Registrierung im Browser angezeigt; die frühere EmailJS-Übermittlung wurde entfernt.
 - Arbeitszeit- und GPS-Daten sind personenbezogen und in SQLite nicht anwendungseitig verschlüsselt. Zugriff auf Volume und Backups daher beschränken und verschlüsseln. Aufbewahrung, Löschung und Datenschutzhinweise vor dem Produktiveinsatz fachlich prüfen.
