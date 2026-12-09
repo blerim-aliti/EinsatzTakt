@@ -88,7 +88,8 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   const pagesHtml = fs.readFileSync(path.join(projectRoot, 'index.html'), 'utf8');
   const appScript = fs.readFileSync(path.join(projectRoot, 'app.js'), 'utf8');
   assert.match(pagesHtml, /Jeder Einsatz\./);
-  assert.match(pagesHtml, /<a href="#vorteile"[^>]*>Vorteile<\/a>/);
+  assert.match(pagesHtml, /<a href="\/vorteile\.html" target="_blank"[^>]*>Vorteile<\/a>/);
+  assert.match(pagesHtml, /<a href="\/branchen\.html" target="_blank"[^>]*>Branchen<\/a>/);
   assert.match(pagesHtml, /href="\/app\.css"/);
   assert.match(pagesHtml, /src="\/app\.js"/);
   assert.match(pagesHtml, /src="\/vendor\/lucide\.min\.js"/);
@@ -106,6 +107,8 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
     fs.readFileSync(path.join(projectRoot, 'public', 'app.css'), 'utf8')
   );
   assert.ok(fs.existsSync(path.join(projectRoot, 'vendor', 'lucide.min.js')));
+  assert.ok(fs.existsSync(path.join(projectRoot, 'vorteile.html')));
+  assert.ok(fs.existsSync(path.join(projectRoot, 'branchen.html')));
 
   await createLegacyDatabase();
   service = require('../server');
@@ -143,6 +146,10 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
 
   const unauthorized = await call('/api/company/ET-1234');
   assert.equal(unauthorized.response.status, 401);
+  assert.equal((await call('/api/vehicles')).response.status, 401);
+  const scannerAsset = await fetch(`${baseUrl}/vendor/html5-qrcode/html5-qrcode.min.js`);
+  assert.equal(scannerAsset.status, 200);
+  assert.equal(scannerAsset.headers.get('cross-origin-resource-policy'), 'cross-origin');
   const preflight = await call('/api/register', {
     method: 'OPTIONS',
     origin: 'https://einsatztakt.de'
@@ -456,6 +463,70 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   assert.deepEqual(workerData.payload.workers, []);
   assert.deepEqual(workerData.payload.tickets, []);
 
+  const sharedVehicle = await call('/api/vehicles', {
+    method: 'POST',
+    cookie: chefCookie,
+    body: { plate: 'B-ET 1001', make: 'Beispiel', model: 'Transporter', assignmentType: 'shared' }
+  });
+  assert.equal(sharedVehicle.response.status, 201);
+  const fixedVehicle = await call('/api/vehicles', {
+    method: 'POST',
+    cookie: chefCookie,
+    body: {
+      plate: 'B-ET 1002',
+      assignmentType: 'assigned',
+      assignedWorkerId: 1
+    }
+  });
+  assert.equal(fixedVehicle.response.status, 201);
+  assert.equal(fixedVehicle.payload.qrCode, null);
+  const invalidVehicleAssignment = await call('/api/vehicles', {
+    method: 'POST',
+    cookie: chefCookie,
+    body: { plate: 'B-ET 1003', assignmentType: 'assigned', assignedWorkerId: 9999 }
+  });
+  assert.equal(invalidVehicleAssignment.response.status, 400);
+  const vehiclesForChef = await call('/api/vehicles', { cookie: chefCookie });
+  assert.equal(vehiclesForChef.response.status, 200);
+  const sharedVehicleData = vehiclesForChef.payload.vehicles.find(vehicle => vehicle.plate === 'B-ET 1001');
+  const fixedVehicleData = vehiclesForChef.payload.vehicles.find(vehicle => vehicle.plate === 'B-ET 1002');
+  assert.match(sharedVehicleData.qrCode, /^data:image\/png;base64,/);
+  assert.match(sharedVehicleData.qrToken, /^[a-f0-9]{48}$/);
+  assert.equal(fixedVehicleData.assignmentType, 'assigned');
+  const vehiclesForWorker = await call('/api/vehicles', { cookie: workerCookie });
+  assert.deepEqual(
+    vehiclesForWorker.payload.vehicles.map(vehicle => vehicle.plate).sort(),
+    ['B-ET 1001', 'B-ET 1002']
+  );
+  assert.equal('qrToken' in vehiclesForWorker.payload.vehicles[0], false);
+
+  const fixedVehicleScan = await call('/api/vehicle-trips', {
+    method: 'POST',
+    cookie: workerCookie,
+    body: { vehicleToken: fixedVehicleData.qrToken, odometer: 12000, action: 'start' }
+  });
+  assert.equal(fixedVehicleScan.response.status, 400);
+  const tripStart = await call('/api/vehicle-trips', {
+    method: 'POST',
+    cookie: workerCookie,
+    body: { vehicleToken: sharedVehicleData.qrToken, odometer: 12000, action: 'start' }
+  });
+  assert.equal(tripStart.response.status, 201);
+  assert.equal(tripStart.payload.action, 'start');
+  const openTripState = await call('/api/vehicles', { cookie: workerCookie });
+  assert.equal(openTripState.payload.openTrip.plate, 'B-ET 1001');
+  const secondWorkerLogin = await call('/api/login/worker', {
+    method: 'POST',
+    body: { code: 'ET-1234', email: 'other@example.test', pin: '5678' }
+  });
+  assert.equal(secondWorkerLogin.response.status, 200);
+  const secondWorkerStart = await call('/api/vehicle-trips', {
+    method: 'POST',
+    cookie: secondWorkerLogin.cookie,
+    body: { vehicleToken: sharedVehicleData.qrToken, odometer: 12000, action: 'start' }
+  });
+  assert.equal(secondWorkerStart.response.status, 409);
+
   const workerCannotAdd = await call('/api/company/worker', {
     method: 'POST',
     cookie: workerCookie,
@@ -469,6 +540,31 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
     body: { projectId: workerData.payload.projects[0].id, hours: 7.5, pauseMins: 30, lat: 52.5, lng: 13.4 }
   });
   assert.equal(savedLog.response.status, 201);
+  const tripEnd = await call('/api/vehicle-trips', {
+    method: 'POST',
+    cookie: workerCookie,
+    body: { vehicleToken: sharedVehicleData.qrToken, odometer: 12045, action: 'end' }
+  });
+  assert.equal(tripEnd.response.status, 200);
+  assert.equal(tripEnd.payload.action, 'end');
+  const duplicateTripEnd = await call('/api/vehicle-trips', {
+    method: 'POST',
+    cookie: workerCookie,
+    body: { vehicleToken: sharedVehicleData.qrToken, odometer: 12045, action: 'end' }
+  });
+  assert.equal(duplicateTripEnd.response.status, 409);
+  const decreasingOdometer = await call('/api/vehicle-trips', {
+    method: 'POST',
+    cookie: workerCookie,
+    body: { vehicleToken: sharedVehicleData.qrToken, odometer: 12040, action: 'start' }
+  });
+  assert.equal(decreasingOdometer.response.status, 400);
+  assert.equal((await call('/api/vehicle-trips', { cookie: workerCookie })).response.status, 403);
+  const vehicleHistory = await call('/api/vehicle-trips', { cookie: chefCookie });
+  assert.equal(vehicleHistory.response.status, 200);
+  assert.equal(vehicleHistory.payload.trips[0].workerName, 'Worker Legacy');
+  assert.equal(vehicleHistory.payload.trips[0].endOdometer, 12045);
+  assert.equal(vehicleHistory.payload.assignedVehicles[0].workerName, 'Worker Legacy');
   await databaseRun(
     service.db,
     `INSERT INTO shifts
@@ -507,6 +603,7 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   const html = await page.text();
   const scannerScript = await fetch(`${baseUrl}/vendor/html5-qrcode/html5-qrcode.min.js`);
   assert.equal(scannerScript.status, 200);
+  assert.equal(scannerScript.headers.get('cross-origin-resource-policy'), 'cross-origin');
   assert.match(html, /id="company-qr-code"/);
   assert.match(html, /id="schedule-list"/);
   assert.match(html, /id="absence-list"/);
@@ -517,7 +614,7 @@ test('secures legacy data, tenant APIs, and role-specific actions', async () => 
   assert.doesNotMatch(contentSecurityPolicy, /script-src[^;]*unsafe-inline/);
   assert.match(contentSecurityPolicy, /connect-src[^;]*https:\/\/einsatztakt\.onrender\.com/);
   assert.doesNotMatch(html, /onclick=|onsubmit=|localStorage|cdn\.tailwindcss\.com|unpkg\.com|emailjs/);
-  assert.match(html, /<a href="#vorteile"[^>]*>Vorteile<\/a>/);
+  assert.match(html, /<a href="\/vorteile\.html" target="_blank"[^>]*>Vorteile<\/a>/);
   assert.match(html, /<section id="vorteile"/);
   assert.match(html, /hero-scene/);
 });

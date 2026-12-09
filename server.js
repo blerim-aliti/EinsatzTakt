@@ -148,7 +148,10 @@ app.use('/vendor', express.static(path.join(__dirname, 'node_modules/lucide/dist
 app.use('/vendor/html5-qrcode', express.static(path.join(__dirname, 'node_modules/html5-qrcode'), {
   immutable: true,
   maxAge: '1y',
-  index: false
+  index: false,
+  setHeaders(res) {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  }
 }));
 app.use(express.static(path.join(__dirname, 'public'), {
   index: 'index.html',
@@ -279,6 +282,10 @@ async function initializeDatabase() {
   await run('CREATE INDEX IF NOT EXISTS idx_shifts_company_date ON shifts(company_code, shift_date, worker_id)');
   await run('CREATE INDEX IF NOT EXISTS idx_absences_company_dates ON absences(company_code, start_date, end_date, worker_id)');
   await run('CREATE INDEX IF NOT EXISTS idx_sessions_expiration ON sessions(expires_at)');
+  await run('CREATE INDEX IF NOT EXISTS idx_vehicles_company_active ON vehicles(company_code, active, plate)');
+  await run('CREATE INDEX IF NOT EXISTS idx_vehicle_trips_company_date ON vehicle_trips(company_code, start_date DESC, id DESC)');
+  await run('CREATE UNIQUE INDEX IF NOT EXISTS idx_vehicle_trips_open_vehicle ON vehicle_trips(vehicle_id) WHERE end_at IS NULL');
+  await run('CREATE UNIQUE INDEX IF NOT EXISTS idx_vehicle_trips_open_worker ON vehicle_trips(worker_id) WHERE end_at IS NULL');
   await run('DELETE FROM sessions WHERE expires_at <= ?', [Date.now()]);
   fs.chmodSync(dbPath, 0o600);
 }
@@ -957,6 +964,272 @@ app.get('/api/hour-balance', requireAuth, async (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ...range, workers, entries, unassignedLogCount });
   } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/vehicles', requireAuth, async (req, res, next) => {
+  try {
+    const user = req.session.user;
+    const openTrip = user.role === 'mitarbeiter'
+      ? await get(
+        `SELECT t.vehicle_id AS vehicleId, v.plate, t.start_odometer AS startOdometer,
+                t.start_at AS startAt
+         FROM vehicle_trips t
+         JOIN vehicles v ON v.id = t.vehicle_id AND v.company_code = t.company_code
+         WHERE t.company_code = ? AND t.worker_id = ? AND t.end_at IS NULL`,
+        [user.companyCode, user.userId]
+      )
+      : null;
+    const vehicles = user.role === 'chef'
+      ? await all(
+        `SELECT v.id, v.plate, v.make, v.model, v.qr_token AS qrToken,
+                v.assignment_type AS assignmentType,
+                v.assigned_worker_id AS assignedWorkerId, w.name AS assignedWorkerName, v.active,
+                (SELECT COALESCE(t.end_odometer, t.start_odometer)
+                 FROM vehicle_trips t
+                 WHERE t.vehicle_id = v.id
+                 ORDER BY t.id DESC LIMIT 1) AS lastOdometer
+         FROM vehicles v
+         LEFT JOIN workers w ON w.id = v.assigned_worker_id AND w.company_code = v.company_code
+         WHERE v.company_code = ?
+         ORDER BY v.active DESC, v.plate
+         LIMIT 500`,
+        [user.companyCode]
+      )
+      : await all(
+        `SELECT v.id, v.plate, v.make, v.model, v.assignment_type AS assignmentType,
+                v.assigned_worker_id AS assignedWorkerId, w.name AS assignedWorkerName, v.active,
+                (SELECT COALESCE(t.end_odometer, t.start_odometer)
+                 FROM vehicle_trips t
+                 WHERE t.vehicle_id = v.id
+                 ORDER BY t.id DESC LIMIT 1) AS lastOdometer
+         FROM vehicles v
+         LEFT JOIN workers w ON w.id = v.assigned_worker_id AND w.company_code = v.company_code
+         WHERE v.company_code = ? AND v.active = 1
+           AND (v.assignment_type = 'shared' OR v.assigned_worker_id = ?)
+         ORDER BY v.assignment_type, v.plate
+         LIMIT 500`,
+        [user.companyCode, user.userId]
+      );
+
+    if (user.role === 'chef') {
+      await Promise.all(vehicles.map(async vehicle => {
+        if (vehicle.assignmentType !== 'shared') return;
+        vehicle.qrCode = await QRCode.toDataURL(`ET-VEHICLE:${vehicle.qrToken}`, {
+          errorCorrectionLevel: 'M',
+          margin: 2,
+          width: 256
+        });
+      }));
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ vehicles, openTrip: openTrip || null });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/vehicles', requireRole('chef'), async (req, res, next) => {
+  try {
+    const { plate, make = '', model = '', assignmentType, assignedWorkerId = null } = req.body;
+    const normalizedPlate = typeof plate === 'string' ? plate.trim().toUpperCase() : '';
+    const workerId = assignedWorkerId === null || assignedWorkerId === '' ? null : Number(assignedWorkerId);
+    if (!/^[A-Z0-9 -]{2,20}$/.test(normalizedPlate) ||
+        typeof make !== 'string' || make.trim().length > 80 ||
+        typeof model !== 'string' || model.trim().length > 80 ||
+        !['shared', 'assigned'].includes(assignmentType) ||
+        (assignmentType === 'shared' && workerId !== null) ||
+        (assignmentType === 'assigned' && (!Number.isInteger(workerId) || workerId < 1))) {
+      return res.status(400).json({ error: 'Bitte Kennzeichen und eine gültige Fahrzeugzuordnung angeben.' });
+    }
+    if (assignmentType === 'assigned') {
+      const worker = await get(
+        'SELECT id FROM workers WHERE id = ? AND company_code = ?',
+        [workerId, req.session.user.companyCode]
+      );
+      if (!worker) return res.status(400).json({ error: 'Der ausgewählte Mitarbeiter gehört nicht zu dieser Firma.' });
+    }
+
+    const token = crypto.randomBytes(24).toString('hex');
+    const result = await run(
+      `INSERT INTO vehicles (company_code, plate, make, model, assignment_type, assigned_worker_id, qr_token)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [req.session.user.companyCode, normalizedPlate, make.trim(), model.trim(), assignmentType, workerId, token]
+    );
+    const qrCode = assignmentType === 'shared'
+      ? await QRCode.toDataURL(`ET-VEHICLE:${token}`, { errorCorrectionLevel: 'M', margin: 2, width: 256 })
+      : null;
+    res.status(201).json({ success: true, id: result.lastID, qrCode });
+  } catch (error) {
+    if (error.message.includes('UNIQUE constraint failed')) {
+      return res.status(409).json({ error: 'Dieses Kennzeichen ist in der Firma bereits registriert.' });
+    }
+    next(error);
+  }
+});
+
+app.put('/api/vehicles/:id', requireRole('chef'), async (req, res, next) => {
+  try {
+    const vehicleId = Number(req.params.id);
+    const { plate, make = '', model = '', assignmentType, assignedWorkerId = null, active } = req.body;
+    const normalizedPlate = typeof plate === 'string' ? plate.trim().toUpperCase() : '';
+    const workerId = assignedWorkerId === null || assignedWorkerId === '' ? null : Number(assignedWorkerId);
+    if (!Number.isInteger(vehicleId) || vehicleId < 1 ||
+        !/^[A-Z0-9 -]{2,20}$/.test(normalizedPlate) ||
+        typeof make !== 'string' || make.trim().length > 80 ||
+        typeof model !== 'string' || model.trim().length > 80 ||
+        !['shared', 'assigned'].includes(assignmentType) ||
+        (assignmentType === 'shared' && workerId !== null) ||
+        (assignmentType === 'assigned' && (!Number.isInteger(workerId) || workerId < 1)) ||
+        typeof active !== 'boolean') {
+      return res.status(400).json({ error: 'Die Fahrzeugangaben sind ungültig.' });
+    }
+    const existing = await get(
+      'SELECT id FROM vehicles WHERE id = ? AND company_code = ?',
+      [vehicleId, req.session.user.companyCode]
+    );
+    if (!existing) return res.status(404).json({ error: 'Fahrzeug nicht gefunden.' });
+    if (assignmentType === 'assigned') {
+      const worker = await get(
+        'SELECT id FROM workers WHERE id = ? AND company_code = ?',
+        [workerId, req.session.user.companyCode]
+      );
+      if (!worker) return res.status(400).json({ error: 'Der ausgewählte Mitarbeiter gehört nicht zu dieser Firma.' });
+    }
+    const openTrip = await get(
+      'SELECT id FROM vehicle_trips WHERE vehicle_id = ? AND company_code = ? AND end_at IS NULL',
+      [vehicleId, req.session.user.companyCode]
+    );
+    if (openTrip && (assignmentType !== 'shared' || !active)) {
+      return res.status(409).json({ error: 'Das Fahrzeug kann während einer offenen Fahrt nicht umgestellt oder deaktiviert werden.' });
+    }
+    await run(
+      `UPDATE vehicles
+       SET plate = ?, make = ?, model = ?, assignment_type = ?, assigned_worker_id = ?,
+           active = ?, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND company_code = ?`,
+      [normalizedPlate, make.trim(), model.trim(), assignmentType, workerId, active ? 1 : 0,
+        vehicleId, req.session.user.companyCode]
+    );
+    res.json({ success: true });
+  } catch (error) {
+    if (error.message.includes('UNIQUE constraint failed')) {
+      return res.status(409).json({ error: 'Dieses Kennzeichen ist in der Firma bereits registriert.' });
+    }
+    next(error);
+  }
+});
+
+app.get('/api/vehicle-trips', requireRole('chef'), async (req, res, next) => {
+  try {
+    const today = localDateToday();
+    const range = dateRangeForQuery(req.query.from || shiftDateByDays(today, -1), req.query.to || today, 90);
+    if (!range) return res.status(400).json({ error: 'Ungültiger Zeitraum für die Fahrzeugübersicht (maximal 90 Tage).' });
+    const trips = await all(
+      `SELECT t.id, t.vehicle_id AS vehicleId, v.plate, v.make, v.model,
+              w.name AS workerName, t.start_odometer AS startOdometer,
+              t.end_odometer AS endOdometer, t.start_at AS startAt,
+              t.start_date AS startDate, t.end_at AS endAt, t.end_date AS endDate
+       FROM vehicle_trips t
+       JOIN vehicles v ON v.id = t.vehicle_id AND v.company_code = t.company_code
+       JOIN workers w ON w.id = t.worker_id AND w.company_code = t.company_code
+       WHERE t.company_code = ?
+         AND (t.start_date BETWEEN ? AND ? OR (t.end_date BETWEEN ? AND ?))
+       ORDER BY t.start_at DESC
+       LIMIT 2000`,
+      [req.session.user.companyCode, range.start, range.end, range.start, range.end]
+    );
+    const assignedVehicles = await all(
+      `SELECT v.plate, v.make, v.model, w.name AS workerName
+       FROM vehicles v
+       JOIN workers w ON w.id = v.assigned_worker_id AND w.company_code = v.company_code
+       WHERE v.company_code = ? AND v.active = 1 AND v.assignment_type = 'assigned'
+       ORDER BY w.name, v.plate`,
+      [req.session.user.companyCode]
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ...range, trips, assignedVehicles });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/vehicle-trips', requireRole('mitarbeiter'), async (req, res, next) => {
+  try {
+    const { vehicleToken, odometer, action } = req.body;
+    if (typeof vehicleToken !== 'string' || !/^[a-f0-9]{48}$/.test(vehicleToken) ||
+        !['start', 'end'].includes(action) ||
+        !Number.isSafeInteger(odometer) || odometer < 0 || odometer > 10000000) {
+      return res.status(400).json({ error: 'Fahrzeugcode oder Kilometerstand ist ungültig.' });
+    }
+    const user = req.session.user;
+    const vehicle = await get(
+      `SELECT id, plate, assignment_type AS assignmentType
+       FROM vehicles
+       WHERE qr_token = ? AND company_code = ? AND active = 1`,
+      [vehicleToken, user.companyCode]
+    );
+    if (!vehicle) return res.status(404).json({ error: 'Das Fahrzeug ist nicht verfügbar.' });
+    if (vehicle.assignmentType !== 'shared') {
+      return res.status(400).json({ error: 'Dieses Fahrzeug ist fest zugewiesen und benötigt keine tägliche QR-Erfassung.' });
+    }
+
+    const openTrip = await get(
+      'SELECT id, vehicle_id AS vehicleId, start_odometer AS startOdometer FROM vehicle_trips WHERE worker_id = ? AND end_at IS NULL',
+      [user.userId]
+    );
+    if ((action === 'start' && openTrip) || (action === 'end' && !openTrip)) {
+      return res.status(409).json({ error: 'Der Fahrtenstatus hat sich geändert. Bitte Fahrzeugliste aktualisieren und erneut scannen.' });
+    }
+    if (openTrip) {
+      if (openTrip.vehicleId !== vehicle.id) {
+        return res.status(409).json({ error: 'Bitte zuerst die offene Fahrt mit dem ursprünglichen Fahrzeug beenden.' });
+      }
+      if (odometer < openTrip.startOdometer) {
+        return res.status(400).json({ error: 'Der End-Kilometerstand darf nicht kleiner als der Start-Kilometerstand sein.' });
+      }
+      const endedAt = new Date();
+      await run(
+        `UPDATE vehicle_trips
+         SET end_odometer = ?, end_at = ?, end_date = ?
+         WHERE id = ? AND worker_id = ? AND end_at IS NULL`,
+        [odometer, endedAt.toISOString(), localDateToday(endedAt), openTrip.id, user.userId]
+      );
+      return res.json({ success: true, action: 'end', plate: vehicle.plate, odometer });
+    }
+
+    const activeTrip = await get(
+      'SELECT id FROM vehicle_trips WHERE vehicle_id = ? AND end_at IS NULL',
+      [vehicle.id]
+    );
+    if (activeTrip) return res.status(409).json({ error: 'Dieses Fahrzeug wurde bereits von einem anderen Mitarbeiter ausgecheckt.' });
+
+    const latestTrip = await get(
+      `SELECT COALESCE(end_odometer, start_odometer) AS odometer
+       FROM vehicle_trips
+       WHERE vehicle_id = ?
+       ORDER BY id DESC LIMIT 1`,
+      [vehicle.id]
+    );
+    if (latestTrip && odometer < latestTrip.odometer) {
+      return res.status(400).json({ error: `Der Kilometerstand darf nicht kleiner als der letzte erfasste Stand (${latestTrip.odometer} km) sein.` });
+    }
+
+    const startedAt = new Date();
+    const result = await run(
+      `INSERT INTO vehicle_trips
+       (company_code, vehicle_id, worker_id, start_odometer, start_at, start_date)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [user.companyCode, vehicle.id, user.userId, odometer, startedAt.toISOString(),
+        localDateToday(startedAt)]
+    );
+    res.status(201).json({ success: true, action: 'start', id: result.lastID, plate: vehicle.plate, odometer });
+  } catch (error) {
+    if (error.message.includes('UNIQUE constraint failed: vehicle_trips.')) {
+      return res.status(409).json({ error: 'Für dieses Fahrzeug oder Ihren Mitarbeiter ist bereits eine Fahrt offen.' });
+    }
     next(error);
   }
 });
