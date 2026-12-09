@@ -39,8 +39,8 @@
 
       <!-- Desktop Nav -->
       <nav class="hidden md:flex items-center gap-8 font-semibold text-sm text-slate-600">
-        <a href="#vorteile" class="hover:text-red-600 transition">Vorteile</a>
-        <a href="#branchen" class="hover:text-red-600 transition">Branchen</a>
+        <a href="/vorteile.html" target="_blank" rel="noopener noreferrer" class="hover:text-red-600 transition">Vorteile</a>
+        <a href="/branchen.html" target="_blank" rel="noopener noreferrer" class="hover:text-red-600 transition">Branchen</a>
         <a href="#kontakt" class="hover:text-red-600 transition">Kontakt</a>
       </nav>
 
@@ -227,6 +227,11 @@
           <p class="mt-2 text-sm leading-6 text-slate-600">Stundennachweise schnell prüfen, drucken oder als CSV weiterverwenden.</p>
         </article>
       </div>
+      <div class="mt-10 text-center">
+        <a href="/vorteile.html" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white transition hover:bg-slate-800">
+          Alle Vorteile ausführlich ansehen <i data-lucide="arrow-up-right" class="h-4 w-4"></i>
+        </a>
+      </div>
     </div>
   </section>
 
@@ -259,6 +264,11 @@
           <h3 class="text-xl font-bold text-slate-900 mb-2">Pflege, Logistik & Dienstleistung</h3>
           <p class="text-sm text-slate-600">Einfaches Einstempeln für Außendienst und Pflegekräfte mit individuellen PINs.</p>
         </div>
+      </div>
+      <div class="mt-10 text-center">
+        <a href="/branchen.html" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white transition hover:bg-slate-800">
+          Branchen und Abläufe im Detail <i data-lucide="arrow-up-right" class="h-4 w-4"></i>
+        </a>
       </div>
     </div>
   </section>
@@ -332,18 +342,19 @@
         <div>
           <h4 class="text-xs font-bold text-white uppercase tracking-wider mb-4">Produkt</h4>
           <ul class="space-y-2.5 text-xs font-medium">
-            <li><a href="#branchen" class="hover:text-white transition">Zeiterfassung & GPS</a></li>
-            <li><a href="#branchen" class="hover:text-white transition">Pausen-Management</a></li>
-            <li><a href="#branchen" class="hover:text-white transition">PDF & CSV Export</a></li>
+            <li><a href="/vorteile.html#zeiten" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">Zeiterfassung</a></li>
+            <li><a href="/vorteile.html#pausen" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">Pausen-Management</a></li>
+            <li><a href="/vorteile.html#berichte" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">Berichte und Export</a></li>
+            <li><a href="/vorteile.html#fuhrpark" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">Fuhrpark</a></li>
           </ul>
         </div>
 
         <div>
           <h4 class="text-xs font-bold text-white uppercase tracking-wider mb-4">Branchen</h4>
           <ul class="space-y-2.5 text-xs font-medium">
-            <li><a href="#branchen" class="hover:text-white transition">Handwerk & Elektrik</a></li>
-            <li><a href="#branchen" class="hover:text-white transition">Bau & Sanierung</a></li>
-            <li><a href="#branchen" class="hover:text-white transition">Gebäudereinigung</a></li>
+            <li><a href="/branchen.html#handwerk" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">Handwerk & Elektrik</a></li>
+            <li><a href="/branchen.html#bau" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">Bau & Sanierung</a></li>
+            <li><a href="/branchen.html#reinigung" target="_blank" rel="noopener noreferrer" class="hover:text-white transition">Gebäudereinigung</a></li>
           </ul>
         </div>
 
@@ -400,9 +411,9 @@
   </div>
 
   <!-- LOGIN & REGISTRIERUNGS MODALS -->
-  <div id="modal-mitarbeiter-login" class="modal-backdrop fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 hidden no-print">
-    <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-md relative">
-      <button data-modal-close="modal-mitarbeiter-login" class="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
+  <div id="modal-mitarbeiter-login" class="modal-backdrop fixed inset-0 overflow-y-auto overscroll-contain bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 hidden no-print">
+    <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-md max-h-[90vh] overflow-y-auto overscroll-contain relative">
+      <button data-modal-close="modal-mitarbeiter-login" class="sticky top-0 z-10 ml-auto -mb-9 block w-fit p-2 text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
       <div class="text-center mb-6">
         <div class="w-12 h-12 bg-red-600 text-white rounded-2xl flex items-center justify-center mx-auto mb-3"><i data-lucide="user" class="w-6 h-6"></i></div>
         <h2 class="text-2xl font-black text-slate-900">Mitarbeiter Login</h2>
@@ -584,6 +595,27 @@
           </div>
         </section>
 
+        <section id="worker-vehicle-section" class="hidden bg-white rounded-2xl p-5 shadow-lg border border-slate-100">
+          <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+            <i data-lucide="car-front" class="w-4 h-4 text-red-600"></i> Firmenfahrzeuge
+          </h3>
+          <p class="mb-3 text-xs text-slate-500">Bei gemeinsam genutzten Fahrzeugen morgens und bei Rückgabe den QR-Code scannen und den Kilometerstand melden. Es wird kein Standort erfasst.</p>
+          <div id="worker-vehicle-list" class="space-y-2 text-xs"></div>
+          <button type="button" data-action="scan-vehicle-qr" class="mt-3 w-full rounded-xl bg-slate-900 px-4 py-3 text-xs font-bold text-white">
+            Fahrzeug-QR scannen / Fahrt starten oder beenden
+          </button>
+          <div id="vehicle-trip-panel" class="hidden mt-3 rounded-xl border border-slate-200 p-3">
+            <div id="vehicle-qr-reader" class="overflow-hidden rounded-lg"></div>
+            <p id="vehicle-qr-status" class="mt-2 text-xs text-slate-600" aria-live="polite"></p>
+            <form id="vehicle-trip-form" class="hidden mt-3 space-y-2">
+              <label for="vehicle-odometer" class="block text-xs font-bold text-slate-700">Aktueller Kilometerstand</label>
+              <input type="number" id="vehicle-odometer" min="0" max="10000000" step="1" required inputmode="numeric" placeholder="z. B. 48215" class="w-full p-2.5 border rounded-xl bg-slate-50 text-sm">
+              <button type="submit" class="w-full py-2.5 bg-red-600 text-white font-bold text-xs rounded-xl">Kilometerstand melden</button>
+            </form>
+            <button type="button" data-action="stop-vehicle-qr" class="mt-2 text-xs font-bold text-slate-600">Scanner schließen</button>
+          </div>
+        </section>
+
         <section class="bg-white rounded-2xl p-5 shadow-lg border border-slate-100">
           <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-1.5">
             <i data-lucide="help-circle" class="w-4 h-4 text-slate-600"></i> Support-Ticket an Chef
@@ -625,6 +657,39 @@
             </div>
             <input type="text" id="add-worker-department" maxlength="80" placeholder="Abteilung (optional)" class="w-full p-2.5 border rounded-xl bg-slate-50 text-xs">
             <button data-action="add-worker" class="w-full py-2.5 bg-slate-900 text-white font-bold text-xs rounded-xl">+ Mitarbeiter hinzufügen</button>
+          </div>
+        </section>
+
+        <section class="bg-white rounded-2xl p-5 shadow-lg border border-slate-100">
+          <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-1.5">
+            <i data-lucide="car-front" class="w-4 h-4 text-red-600"></i> Fuhrpark
+          </h3>
+          <p class="mb-4 text-xs text-slate-500">Gemeinschaftsfahrzeuge werden bei jeder Fahrt per QR-Code und Kilometerstand protokolliert. Fest zugewiesene Fahrzeuge brauchen keine tägliche Erfassung. Es werden keine Fahrzeugstandorte gespeichert.</p>
+          <div id="fleet-vehicle-list" class="space-y-3 text-xs"></div>
+          <form id="fleet-vehicle-form" class="mt-4 space-y-2 border-t pt-4">
+            <h4 class="text-xs font-bold text-slate-700">Fahrzeug anlegen</h4>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input type="text" id="fleet-plate" required maxlength="20" placeholder="Kennzeichen" class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+              <input type="text" id="fleet-make" maxlength="80" placeholder="Marke (optional)" class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+              <input type="text" id="fleet-model" maxlength="80" placeholder="Modell (optional)" class="p-2.5 border rounded-xl bg-slate-50 text-xs">
+            </div>
+            <select id="fleet-assignment-type" class="w-full p-2.5 border rounded-xl bg-slate-50 text-xs">
+              <option value="shared">Gemeinschaftsfahrzeug (QR morgens/abends)</option>
+              <option value="assigned">Fest einem Mitarbeiter zuweisen (keine tägliche Erfassung)</option>
+            </select>
+            <select id="fleet-assigned-worker" class="hidden w-full p-2.5 border rounded-xl bg-slate-50 text-xs"></select>
+            <button type="submit" class="w-full py-2.5 bg-red-600 text-white font-bold text-xs rounded-xl">Fahrzeug speichern</button>
+          </form>
+          <div class="mt-5 border-t pt-4">
+            <div class="flex flex-wrap items-end gap-2 mb-3">
+              <label class="text-xs text-slate-600">Von <input type="date" id="fleet-history-from" class="mt-1 p-2 border rounded-lg bg-slate-50"></label>
+              <label class="text-xs text-slate-600">Bis <input type="date" id="fleet-history-to" class="mt-1 p-2 border rounded-lg bg-slate-50"></label>
+              <button type="button" data-action="refresh-fleet-history" class="px-3 py-2 bg-slate-900 text-white font-bold text-xs rounded-lg">Fahrten anzeigen</button>
+            </div>
+            <h4 class="mb-2 text-xs font-bold text-slate-700">Fahrten und Kilometerstände</h4>
+            <div id="fleet-trip-list" class="space-y-2 text-xs"></div>
+            <h4 class="mt-4 mb-2 text-xs font-bold text-slate-700">Fest zugewiesene Fahrzeuge</h4>
+            <div id="fleet-assigned-list" class="space-y-2 text-xs"></div>
           </div>
         </section>
 
